@@ -4292,7 +4292,7 @@ void MainWindow::registerOscRemoteHandlers()
         osc::Message msg;
         msg.address = address;
         msg.args = std::move(args);
-        m_oscEngine->send(d, msg);
+        m_oscEngine->sendReply(d, msg);
     };
 
     // Helper: serialise a cue + its payload to a JSON string suitable
@@ -5125,7 +5125,7 @@ void MainWindow::pushOscNotify(const QString &address,
         d.host = s.host;
         d.port = s.port;
         d.transport = osc::Destination::Udp;
-        m_oscEngine->send(d, msg);
+        m_oscEngine->sendReply(d, msg);
     }
 }
 

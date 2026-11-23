@@ -257,7 +257,7 @@ void MainWindow::registerOscMatrix()
         osc::Message msg;
         msg.address = QStringLiteral("/quewi/reply/matrix");
         msg.args = {osc::Argument::s(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)))};
-        m_oscEngine->send(to, msg);
+        m_oscEngine->sendReply(to, msg);
     };
     auto intArg = [](const osc::Message &m, size_t i, int fallback) {
         if (m.args.size() <= i) return fallback;

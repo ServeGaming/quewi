@@ -816,6 +816,17 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
+- **Unreleased on main** (2026-11-23, no bump — Matthew decides): **OSC replies/pushes from
+  the listening socket.** Reported by the HeliOSC session (iPad remote, repo
+  ServeGaming/IonRemote, docs/QUEWI_OSC_GAPS.md): every OSC send used `m_udpOut` (random
+  port), so NWConnection/connected-socket clients dropped replies — GO worked, no info came
+  back. New `OscEngine::sendReply` writes on `m_udpIn` (falls back to send()); used by
+  replyToSender, pushOscNotify (incl. playback heartbeat), the Matrix and v5 replies. OSC
+  cues / light triggers to desks still use `m_udpOut`. test_osc_loopback
+  repliesComeFromTheListeningPort (fails on old path). Not driven against HeliOSC yet;
+  HeliOSC p48 already works around it. Windows shares 53535 with a Nomad on purpose — replies
+  from a shared socket are fine.
+
 - **1.3.3** (2026-11-16) — **GO on a track still loading now plays it** (Matthew: "when I
   press go it will still say audio still decoding and skip past that cue… I can't have that
   happen mid show"). `GoEngine::fireSound` used to give up when the file had no snapshot yet;

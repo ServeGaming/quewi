@@ -227,7 +227,7 @@ void MainWindow::registerOscApiV5()
         osc::Message msg;
         msg.address = address;
         msg.args = std::move(args);
-        m_oscEngine->send(to, msg);
+        m_oscEngine->sendReply(to, msg);
     };
     // Parse "/quewi/cue/<num>/…" → cue number, or nullopt.
     auto cueNum = [](const osc::Message &m) -> std::optional<double> {

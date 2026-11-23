@@ -1,5 +1,16 @@
 # Release notes
 
+## Unreleased (next version)
+
+### Fixed
+
+- **OSC replies now come from quewi's OSC port.** Replies to queries and
+  notify pushes used to go out from a second, random port. Remotes that only
+  accept answers from the port they talk to (iPad apps on Apple's networking,
+  many OSC libraries) could fire GO but never saw anything come back. They now
+  come from the listening port (53535 by default). See
+  [OSC overview](../osc-control/overview.md).
+
 ## 1.3.3 (2026-11-16)
 
 ### Fixed

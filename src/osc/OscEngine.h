@@ -58,6 +58,14 @@ public:
     bool send(const Destination &dest, const Message &message);
     bool send(const Destination &dest, const Bundle &bundle);
     bool send(const Destination &dest, const QByteArray &rawPacket);
+    // A reply or notify push to a remote that talks to quewi: over UDP it
+    // goes out of the LISTENING socket, so its source port is the port the
+    // remote sent to (53535). Clients on a connected UDP socket (Apple's
+    // NWConnection, connect()ed BSD sockets, many OSC libraries) drop
+    // anything from another port. send() uses a separate socket with a
+    // random port — right for cues aimed at desks, wrong for replies.
+    // Falls back to send() when nothing is listening or it isn't UDP.
+    bool sendReply(const Destination &dest, const Message &message);
 
     // ---------------- Inbound ----------------
     // Bind a UDP listener on `port`. Returns true on success. Pass 0 to let the

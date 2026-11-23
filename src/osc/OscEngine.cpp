@@ -140,6 +140,21 @@ bool OscEngine::send(const Destination &dest, const QByteArray &rawPacket)
     return false;
 }
 
+bool OscEngine::sendReply(const Destination &dest, const Message &message)
+{
+    const QHostAddress addr(dest.host);
+    if (dest.transport != Destination::Udp || dest.port == 0 || addr.isNull()
+        || !m_udpIn || m_udpIn->state() != QAbstractSocket::BoundState)
+        return send(dest, message);
+    const QByteArray packet = Codec::encode(message);
+    if (m_udpIn->writeDatagram(packet, addr, dest.port) < 0) {
+        emit sendError(m_udpIn->errorString());
+        return false;
+    }
+    emitEvent(this, Direction::Outbound, Transport::Udp, packet, addr.toString(), dest.port);
+    return true;
+}
+
 // ---------------- Inbound ----------------
 
 bool OscEngine::listenUdp(quint16 port)

@@ -78,8 +78,16 @@ flowchart LR
 ```
 
 One UDP socket per side. Quewi reads the source port of every
-inbound message and replies / pushes back to it. Your client
-needs to keep one socket open in both directions.
+inbound message and replies / pushes back to it, and every reply
+and notify push comes **from** the port quewi listens on (53535 by
+default), so a client using a connected UDP socket (Apple's
+`NWConnection`, a BSD socket after `connect()`) accepts them. Your
+client needs to keep one socket open in both directions. *(Up to 1.3.3,
+replies and pushes came from a second socket with a random
+port: GO worked but a connected client saw no replies.)*
+
+OSC that quewi sends **to** other gear (OSC cues, lighting
+triggers) comes from a separate socket and doesn't expect an answer.
 
 ---
 
