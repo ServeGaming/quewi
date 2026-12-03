@@ -227,6 +227,20 @@ MainWindow::MainWindow(QWidget *parent)
                 // what setCurrentIndex indexes into.
                 auto *list = m_model ? m_model->cueList() : nullptr;
                 if (!list) return;
+                // A per-list GO can fire a Goto in a list that isn't on screen:
+                // that list's own standby moves, not the visible view.
+                if (m_workspace) {
+                    for (const auto &other : m_workspace->cueLists()) {
+                        if (other.get() == list
+                            || other->kind() != core::CueList::Kind::Normal) continue;
+                        for (int row = 0; row < other->cueCount(); ++row)
+                            if (auto *c = other->cueAt(row); c && c->id() == id) {
+                                setListStandby(other.get(), c);
+                                m_playheadJumped = true;
+                                return;
+                            }
+                    }
+                }
                 for (int row = 0; row < list->cueCount(); ++row) {
                     if (auto *c = list->cueAt(row); c && c->id() == id) {
                         m_cueListView->setCurrentIndex(m_model->index(row, 0));
@@ -797,6 +811,9 @@ void MainWindow::buildLayout()
     // share one source of truth with the keyboard shortcuts.
     connect(m_transport, &ui::TransportBar::goPressed,
             m_actGo,    &QAction::trigger);
+    connect(m_transport, &ui::TransportBar::listGoPressed,
+            this, &MainWindow::onListGoRequested);
+    applyTransportPrefs();
     connect(m_transport, &ui::TransportBar::panicPressed,
             m_actPanic, &QAction::trigger);
     connect(m_transport, &ui::TransportBar::pausePressed,
@@ -1103,11 +1120,11 @@ void MainWindow::resetWorkspace()
     // 0 was highlighted.
     selectListTab(m_workspace->activeCueList());
     connect(m_workspace->undoStack(), &QUndoStack::indexChanged,
-            this, [this](int){ scheduleJournal(); });
+            this, [this](int){ scheduleJournal(); refreshListGoStates(); });
     // Edits that bypass the undo stack (soundboard, mix grid, channels, list
     // tabs…) must reach the crash journal too — they never used to.
     connect(m_workspace.get(), &core::Workspace::contentModified,
-            this, [this]{ scheduleJournal(); });
+            this, [this]{ scheduleJournal(); refreshListGoStates(); });
 
     if (m_actUndo) m_actUndo->disconnect();
     if (m_actRedo) m_actRedo->disconnect();
@@ -1136,6 +1153,7 @@ void MainWindow::resetWorkspace()
 
 void MainWindow::rebindModel()
 {
+    m_listStandby.clear();   // a different show: every list starts on its first cue
     auto *list = m_workspace->activeCueList();
     m_model->setCueList(list);
     m_cueListView->setWorkspace(m_workspace.get());
@@ -1267,7 +1285,7 @@ void MainWindow::installWorkspace(std::unique_ptr<core::Workspace> fresh)
     // 0 was highlighted.
     selectListTab(m_workspace->activeCueList());
     connect(m_workspace->undoStack(), &QUndoStack::indexChanged,
-            this, [this](int){ scheduleJournal(); });
+            this, [this](int){ scheduleJournal(); refreshListGoStates(); });
     // Edits that bypass the undo stack (soundboard, mix grid, channels, list
     // tabs…) must reach the crash journal too — they never used to.
     connect(m_workspace.get(), &core::Workspace::contentModified,
@@ -1552,6 +1570,8 @@ void MainWindow::showPreferencesPage(const QString &page)
                 applyTheme(s.value(QStringLiteral("theme/name"),
                                    QStringLiteral("quewi-dark")).toString());
             });
+    connect(&dlg, &ui::PreferencesDialog::transportButtonsChanged,
+            this, &MainWindow::applyTransportPrefs);
     connect(&dlg, &ui::PreferencesDialog::cueListColumnsChanged,
             this, [this] { if (m_cueListView) m_cueListView->applyColumnVisibility(); });
 
@@ -2625,11 +2645,15 @@ void MainWindow::rebuildListTabs()
                 }
         }
     }
+    rebuildListGoButtons();
 }
 
 void MainWindow::onTabSelected(int index)
 {
     if (!m_workspace || index < 0) return;
+    // Remember where the list we're leaving was standing before the model
+    // moves to another list.
+    noteVisibleStandby();
     const auto id = m_listTabs->tabData(index).toUuid();
     for (const auto &list : m_workspace->cueLists()) {
         if (list->id() != id) continue;
@@ -2654,8 +2678,7 @@ void MainWindow::onTabSelected(int index)
                 if (m_model->cueList() != src) {
                     m_workspace->setActiveCueList(src);
                     m_model->setCueList(src);
-                    if (m_model->rowCount() > 0)
-                        m_cueListView->setCurrentIndex(m_model->index(0, 0));
+                    restoreListStandby(src);
                     syncSelectionUi();
                 }
             }
@@ -2667,8 +2690,7 @@ void MainWindow::onTabSelected(int index)
             if (m_centerStack) m_centerStack->setCurrentIndex(0);
             m_workspace->setActiveCueList(list.get());
             m_model->setCueList(list.get());
-            if (m_model->rowCount() > 0)
-                m_cueListView->setCurrentIndex(m_model->index(0, 0));
+            restoreListStandby(list.get());
             // A model reset clears the current row WITHOUT a change signal,
             // so switching to an empty list left the Inspector editing a cue
             // from the previous list and NEXT showing a cue GO won't fire.
@@ -2970,8 +2992,10 @@ void MainWindow::removeCueListAt(int idx)
 
 void MainWindow::onSelectionChanged()
 {
+    noteVisibleStandby();
     auto *cue = m_cueListView->nextCue();
     m_transport->setNextCue(cue);
+    refreshListGoStates();
     noteCollabSelection();
 }
 
@@ -3473,13 +3497,14 @@ void MainWindow::checkForUpdates(bool manual)
                                    : UpdateChecker::Mode::Silent);
 }
 
-void MainWindow::onGoRequested()
+bool MainWindow::goPreflight()
 {
     if (!license::stillValid()) {
         statusBar()->showMessage(tr("quewi needs a valid trial key. Restart quewi to enter one."), 6000);
-        return ;
+        return false;
     }
-    // A guest's GO is the host's GO: the show runs on the host.
+    // A guest's GO is the host's GO: the show runs on the host. (A per-list GO
+    // on a guest sends the same plain GO: the host fires ITS list's standby.)
     if (collabGuestJoined()) {
         if (m_collabGuest->canGo()) {
             m_collabGuest->requestGo();
@@ -3487,8 +3512,14 @@ void MainWindow::onGoRequested()
         } else {
             statusBar()->showMessage(tr("Only the host can GO (the host can allow guests to)."), 3000);
         }
-        return;
+        return false;
     }
+    return true;
+}
+
+void MainWindow::onGoRequested()
+{
+    if (!goPreflight()) return;
     auto *cue = m_cueListView->nextCue();
     if (!cue) {
         statusBar()->showMessage(tr("No cue to fire"), 2000);
@@ -3551,6 +3582,145 @@ void MainWindow::advancePlayheadAfter(cues::Cue *fired)
         }
     }
     m_cueListView->setPlayheadPastEnd();
+}
+
+// ── Per-list standby and the per-list GO buttons ───────────────────────
+
+void MainWindow::noteVisibleStandby()
+{
+    auto *list = m_model ? m_model->cueList() : nullptr;
+    if (!list || list->kind() != core::CueList::Kind::Normal || !m_cueListView) return;
+    if (m_cueListView->isPlayheadPastEnd()) {
+        m_listStandby.insert(list->id(), QUuid());
+    } else if (auto *c = m_cueListView->currentCue()) {
+        m_listStandby.insert(list->id(), c->id());
+    }
+}
+
+cues::Cue *MainWindow::standbyCueFor(core::CueList *list) const
+{
+    if (!list) return nullptr;
+    // The visible list answers from its live view, exactly as GO does.
+    if (m_model && m_model->cueList() == list && m_cueListView)
+        return m_cueListView->nextCue();
+    int row = 0;
+    if (const auto it = m_listStandby.constFind(list->id()); it != m_listStandby.constEnd()) {
+        if (it->isNull()) return nullptr;                     // past the end
+        for (int r = 0; r < list->cueCount(); ++r)
+            if (auto *c = list->cueAt(r); c && c->id() == *it) { row = r; break; }
+    }
+    for (; row < list->cueCount(); ++row)
+        if (auto *c = list->cueAt(row); c && c->isArmed()) return c;
+    return nullptr;
+}
+
+void MainWindow::setListStandby(core::CueList *list, cues::Cue *standby)
+{
+    if (!list) return;
+    m_listStandby.insert(list->id(), standby ? standby->id() : QUuid());
+    if (m_model && m_model->cueList() == list && m_cueListView) {
+        if (!standby) { m_cueListView->setPlayheadPastEnd(); return; }
+        for (int r = 0; r < m_model->rowCount(); ++r)
+            if (m_model->cueAt(m_model->index(r, 0)) == standby) {
+                m_cueListView->setCurrentIndex(m_model->index(r, 0));
+                return;
+            }
+    }
+}
+
+void MainWindow::restoreListStandby(core::CueList *list)
+{
+    // The model has just been pointed at `list`: put its playhead back where
+    // it was left (row 0 only for a list never visited, or a cue since deleted).
+    if (!list || !m_model || !m_cueListView || m_model->rowCount() == 0) return;
+    int row = 0;
+    if (const auto it = m_listStandby.constFind(list->id()); it != m_listStandby.constEnd()) {
+        if (it->isNull()) { m_cueListView->setPlayheadPastEnd(); return; }
+        for (int r = 0; r < m_model->rowCount(); ++r)
+            if (auto *c = m_model->cueAt(m_model->index(r, 0)); c && c->id() == *it) { row = r; break; }
+    }
+    m_cueListView->setCurrentIndex(m_model->index(row, 0));
+}
+
+void MainWindow::onListGoRequested(const QString &listId)
+{
+    if (!m_workspace) return;
+    core::CueList *list = nullptr;
+    for (const auto &l : m_workspace->cueLists())
+        if (l->id().toString() == listId) { list = l.get(); break; }
+    if (!list || list->kind() != core::CueList::Kind::Normal) return;
+
+    // Same gates as the GO key / button.
+    if (!ui::SafeKey::instance()->allows(ui::SafeKey::Action::Go)) {
+        statusBar()->showMessage(ui::SafeKey::instance()->blockedMessage(ui::SafeKey::Action::Go), 3000);
+        return;
+    }
+    // The list on screen: this IS the main GO.
+    if (m_model && m_model->cueList() == list) { onGoRequested(); return; }
+
+    if (!goPreflight()) return;
+    auto *cue = standbyCueFor(list);
+    if (!cue) {
+        statusBar()->showMessage(tr("%1: no cue to fire").arg(list->name()), 2000);
+        return;
+    }
+    m_playheadJumped = false;
+    if (m_goEngine) m_goEngine->fire(cue);
+    // standbyAfter walks the cue's OWN list, so a hidden list advances too.
+    if (!m_playheadJumped && m_goEngine) setListStandby(list, m_goEngine->standbyAfter(cue));
+    if (auto *upcoming = standbyCueFor(list)) {
+        if (auto *ac = qobject_cast<audio::AudioCue *>(upcoming)) ac->prepare();
+    }
+    refreshListGoStates();
+}
+
+void MainWindow::rebuildListGoButtons()
+{
+    if (!m_transport) return;
+    QList<ui::TransportBar::ListGo> rows;
+    QString sig;
+    if (m_workspace) {
+        for (const auto &l : m_workspace->cueLists()) {
+            if (l->kind() != core::CueList::Kind::Normal) continue;
+            ui::TransportBar::ListGo g;
+            g.id = l->id().toString();
+            g.name = l->name();
+            rows.append(g);
+            sig += g.id + QLatin1Char('|') + g.name + QLatin1Char('\n');
+        }
+    }
+    if (sig != m_listGoSignature) {
+        m_listGoSignature = sig;
+        m_transport->setListGoButtons(rows);
+    }
+    refreshListGoStates();
+}
+
+void MainWindow::refreshListGoStates()
+{
+    if (!m_transport || !m_workspace) return;
+    for (const auto &l : m_workspace->cueLists()) {
+        if (l->kind() != core::CueList::Kind::Normal) continue;
+        auto *next = standbyCueFor(l.get());
+        QString tip;
+        if (next) {
+            const auto name = next->name().isEmpty() ? next->typeName() : next->name();
+            tip = tr("%1: GO fires %2   %3")
+                    .arg(l->name(), QString::number(next->number(), 'f', 2), name);
+        } else {
+            tip = tr("%1: no cue left to fire").arg(l->name());
+        }
+        m_transport->setListGoState(l->id().toString(), next != nullptr, tip);
+    }
+}
+
+void MainWindow::applyTransportPrefs()
+{
+    if (!m_transport) return;
+    QSettings s(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
+    for (auto b : ui::TransportBar::allButtons())
+        m_transport->setButtonShown(b, s.value(ui::TransportBar::settingsKey(b), true).toBool());
+    m_transport->setListGoEnabled(s.value(ui::TransportBar::listGoSettingsKey(), true).toBool());
 }
 
 #if 0

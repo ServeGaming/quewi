@@ -22,6 +22,7 @@
 #include "video/VideoCue.h"
 
 #include <QAction>
+#include <QPushButton>
 #include <cstdio>
 #include <QSignalBlocker>
 #include <QMetaObject>
@@ -521,6 +522,52 @@ void MainWindow::registerTestHooks()
             r.args = { osc::Argument::i(m_inspectorDock ? m_inspectorDock->width() : -1) };
             // And the minimum the rest of the window claims (what squeezes it).
             if (auto *c = centralWidget()) r.args.push_back(osc::Argument::i(c->minimumSizeHint().width()));
+            m_oscEngine->sendReply(to, r);
+        }, Qt::QueuedConnection);
+    });
+    // [s name] adds an empty Normal cue list (no tab switch).
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/addList"), [this](const osc::Message &m) {
+        if (m.args.empty() || !std::holds_alternative<QString>(m.args[0].value)) return;
+        const QString name = std::get<QString>(m.args[0].value);
+        QMetaObject::invokeMethod(this, [this, name] {
+            if (!m_workspace) return;
+            m_workspace->addCueList(std::make_unique<core::CueList>(name));
+            rebuildListTabs();
+        }, Qt::QueuedConnection);
+    });
+    // [s listName] presses that list's GO button on the transport bar (the
+    // real wiring, not a shortcut) and replies /quewi/test/reply/goList with
+    // [fired cue number (-1 none), the list's standby cue number after (-1
+    // none), the number of per-list GO buttons showing].
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/goList"), [this](const osc::Message &m) {
+        if (m.args.empty() || !std::holds_alternative<QString>(m.args[0].value)) return;
+        const QString name = std::get<QString>(m.args[0].value);
+        osc::Destination to;
+        to.host = m_oscEngine->lastSenderHost();
+        to.port = m_oscEngine->lastSenderPort();
+        to.transport = osc::Destination::Udp;
+        QMetaObject::invokeMethod(this, [this, name, to] {
+            core::CueList *list = nullptr;
+            if (m_workspace)
+                for (const auto &l : m_workspace->cueLists())
+                    if (l->name() == name && l->kind() == core::CueList::Kind::Normal) { list = l.get(); break; }
+            double fired = -1;
+            auto conn = connect(m_goEngine.get(), &GoEngine::cueFired, this,
+                                [&fired](cues::Cue *c) { if (fired < 0 && c) fired = c->number(); });
+            QPushButton *btn = (list && m_transport) ? m_transport->listGoButton(list->id().toString()) : nullptr;
+            if (btn) btn->click();
+            disconnect(conn);
+            auto *next = list ? standbyCueFor(list) : nullptr;
+            int shown = 0;
+            if (m_transport)
+                for (const auto &l : m_workspace->cueLists())
+                    if (auto *b = m_transport->listGoButton(l->id().toString()); b && b->isVisibleTo(m_transport)
+                        && !b->isHidden())
+                        ++shown;
+            osc::Message r;
+            r.address = QStringLiteral("/quewi/test/reply/goList");
+            r.args = { osc::Argument::f(float(fired)), osc::Argument::f(float(next ? next->number() : -1.0)),
+                       osc::Argument::i(btn ? shown : -1) };
             m_oscEngine->sendReply(to, r);
         }, Qt::QueuedConnection);
     });

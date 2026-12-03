@@ -9,6 +9,7 @@
 #include <QPointer>
 #include "core/LightingDesk.h"
 #include "ui/ShowSnapshot.h"
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QUuid>
@@ -387,6 +388,27 @@ private:
     // Set by the Goto handler: a Goto fired during onGoRequested already put
     // the playhead where it wants it, so the normal advance must not undo it.
     bool m_playheadJumped = false;
+
+    // Per-list standby (the "playhead") of every Normal cue list, by list id.
+    // Value = the standby cue's id; a null id = past the end. A list with no
+    // entry stands by on its first armed cue. The visible list's live state is
+    // the cue view's selection; it is copied in here on every change so that
+    // switching tabs restores it (it used to snap back to row 0) and so a
+    // hidden list's own GO has somewhere to read and advance.
+    QHash<QUuid, QUuid> m_listStandby;
+    void noteVisibleStandby();                 // view -> m_listStandby
+    cues::Cue *standbyCueFor(core::CueList *list) const;
+    void setListStandby(core::CueList *list, cues::Cue *standby);  // nullptr = past end
+    void restoreListStandby(core::CueList *list);                  // -> the view
+    // Transport bar's per-list GO buttons.
+    void onListGoRequested(const QString &listId);
+    void rebuildListGoButtons();
+    void refreshListGoStates();
+    void applyTransportPrefs();
+    // License + collaboration-guest checks shared by every local GO. false =
+    // handled (refused or forwarded to the host); true = fire locally.
+    bool goPreflight();
+    QString m_listGoSignature;
     // Soundboard "Stop All": stop only what the board's pads are playing —
     // not the main list, not the lights (it used to be a full panic).
     void stopSoundboard();

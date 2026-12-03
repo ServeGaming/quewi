@@ -7,7 +7,10 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QFontMetrics>
 #include <QResizeEvent>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <algorithm>
 #include <QSizePolicy>
 #include <QStyle>
@@ -42,7 +45,19 @@ TransportBar::TransportBar(QWidget *parent)
     // from the content above it.
     setMinimumHeight(120);
 
-    auto *layout = new QHBoxLayout(this);
+    // Top row (only with 2+ cue lists): the per-list GO strip, full width.
+    // Below it, the usual NEXT + buttons row.
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    m_listRow = new QWidget(this);
+    m_listRow->setObjectName(QStringLiteral("listGoRow"));
+    auto *rowLayout = new QHBoxLayout(m_listRow);
+    rowLayout->setContentsMargins(20, 10, 20, 0);
+    m_listRow->hide();
+    root->addWidget(m_listRow);
+    auto *layout = new QHBoxLayout();
+    root->addLayout(layout, 1);
     layout->setContentsMargins(20, 16, 20, 16);
     layout->setSpacing(16);
 
@@ -60,6 +75,41 @@ TransportBar::TransportBar(QWidget *parent)
     m_nextLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_nextLabel->setMinimumWidth(80);
     nextStack->addWidget(m_nextLabel);
+
+    // Per-list GO buttons live under NEXT, in a scroller that asks for no
+    // width at all: the strip clips/scrolls instead of widening the window.
+    m_listStrip = new QScrollArea(this);
+    m_listStrip->setObjectName(QStringLiteral("listGoStrip"));
+    m_listStrip->setFrameShape(QFrame::NoFrame);
+    m_listStrip->setWidgetResizable(true);
+    m_listStrip->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_listStrip->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_listStrip->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_listStrip->setFixedHeight(34);
+    m_listStrip->setStyleSheet(QStringLiteral("QScrollArea{background:transparent;}"));
+    m_listStrip->viewport()->setAutoFillBackground(false);
+    m_listInner = new QWidget();
+    m_listInner->setAutoFillBackground(false);
+    m_listLayout = new QHBoxLayout(m_listInner);
+    m_listLayout->setContentsMargins(0, 0, 0, 0);
+    m_listLayout->setSpacing(6);
+    m_listLayout->addStretch(1);
+    {
+        // Compact green chips like the hero GO, a notch down in size. Styled
+        // here (theme tokens) so the list-GO look stays with its widget.
+        const auto &t = Theme::tokens();
+        m_listInner->setStyleSheet(QStringLiteral(
+            "QPushButton#listGoButton{background:%1;color:%2;border:2px solid %1;"
+            "border-radius:6px;font-weight:700;padding:0 10px;}"
+            "QPushButton#listGoButton:hover{background:%3;border-color:%3;}"
+            "QPushButton#listGoButton:pressed{background:%4;border-color:%4;}"
+            "QPushButton#listGoButton:disabled,QPushButton#listGoButton[state=\"standby\"]"
+            "{background:%5;color:%6;border-color:%7;}")
+            .arg(t.running.name(), t.bgDeep.name(), t.accentHover.name(), t.accentSoft.name(),
+                 t.bgPanel.name(), t.ink40.name(), t.divider.name()));
+    }
+    m_listStrip->setWidget(m_listInner);
+    rowLayout->addWidget(m_listStrip);
 
     layout->addLayout(nextStack, 1);
 
@@ -195,7 +245,8 @@ void TransportBar::setDcaGoState(bool ready, const QString &tooltip)
 void TransportBar::setGoBothState(bool visible, bool ready, const QString &tooltip)
 {
     if (!m_goBoth) return;
-    m_goBoth->setVisible(visible);
+    m_goBothWanted = visible;
+    m_goBoth->setVisible(visible && !m_hidden[int(Button::GoBoth)]);
     m_goBoth->setEnabled(visible && ready);
     const char *state = (visible && ready) ? "ready" : "disabled";
     if (m_goBoth->property("state").toString() != QLatin1String(state)) {
@@ -209,7 +260,8 @@ void TransportBar::setGoBothState(bool visible, bool ready, const QString &toolt
 void TransportBar::setAdvanceState(bool visible, bool ready, const QString &text, const QString &tooltip)
 {
     if (!m_advance) return;
-    m_advance->setVisible(visible);
+    m_advanceWanted = visible;
+    m_advance->setVisible(visible && !m_hidden[int(Button::Advance)]);
     m_advance->setEnabled(visible && ready);
     m_advance->setText(text.isEmpty() ? tr("ADVANCE") : tr("ADVANCE") + QLatin1Char('\n') + text);
     const char *state = (visible && ready) ? "ready" : "disabled";
@@ -222,6 +274,130 @@ void TransportBar::setAdvanceState(bool visible, bool ready, const QString &text
 }
 
 TransportBar::~TransportBar() = default;
+
+QList<TransportBar::Button> TransportBar::allButtons()
+{
+    return { Button::Go, Button::DcaGo, Button::GoBoth, Button::Advance,
+             Button::Pause, Button::FadeAll, Button::Panic };
+}
+
+QString TransportBar::settingsKey(Button b)
+{
+    switch (b) {
+    case Button::Go:      return QStringLiteral("transport/showGo");
+    case Button::DcaGo:   return QStringLiteral("transport/showDcaGo");
+    case Button::GoBoth:  return QStringLiteral("transport/showGoBoth");
+    case Button::Advance: return QStringLiteral("transport/showAdvance");
+    case Button::Pause:   return QStringLiteral("transport/showPause");
+    case Button::FadeAll: return QStringLiteral("transport/showFadeAll");
+    case Button::Panic:   return QStringLiteral("transport/showPanic");
+    }
+    return {};
+}
+
+QString TransportBar::listGoSettingsKey() { return QStringLiteral("transport/listGoButtons"); }
+
+QPushButton *TransportBar::buttonWidget(Button b) const
+{
+    switch (b) {
+    case Button::Go:      return m_goButton;
+    case Button::DcaGo:   return m_dcaGo;
+    case Button::GoBoth:  return m_goBoth;
+    case Button::Advance: return m_advance;
+    case Button::Pause:   return m_pause;
+    case Button::FadeAll: return m_fadeAll;
+    case Button::Panic:   return m_panic;
+    }
+    return nullptr;
+}
+
+void TransportBar::setButtonShown(Button b, bool shown)
+{
+    m_hidden[int(b)] = !shown;
+    applyVisibility();
+}
+
+bool TransportBar::buttonShown(Button b) const { return !m_hidden[int(b)]; }
+
+void TransportBar::applyVisibility()
+{
+    for (Button b : allButtons()) {
+        auto *w = buttonWidget(b);
+        if (!w) continue;
+        bool want = !m_hidden[int(b)];
+        if (b == Button::GoBoth)  want = want && m_goBothWanted;
+        if (b == Button::Advance) want = want && m_advanceWanted;
+        w->setVisible(want);
+    }
+}
+
+void TransportBar::restyle(QPushButton *b, const char *state)
+{
+    if (b->property("state").toString() == QLatin1String(state)) return;
+    b->setProperty("state", state);
+    b->style()->unpolish(b);
+    b->style()->polish(b);
+}
+
+void TransportBar::updateListGoVisibility()
+{
+    if (m_listRow) m_listRow->setVisible(m_listGoEnabled && m_lists.size() >= 2);
+}
+
+void TransportBar::setListGoEnabled(bool on)
+{
+    m_listGoEnabled = on;
+    updateListGoVisibility();
+}
+
+QPushButton *TransportBar::listGoButton(const QString &id) const
+{
+    if (!m_listInner) return nullptr;
+    for (auto *b : m_listInner->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly))
+        if (b->property("listId").toString() == id) return b;
+    return nullptr;
+}
+
+void TransportBar::setListGoButtons(const QList<ListGo> &lists)
+{
+    m_lists = lists;
+    // Rebuild: delete the old buttons (never the trailing stretch).
+    const auto old = m_listInner->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly);
+    for (auto *b : old) { m_listLayout->removeWidget(b); b->deleteLater(); }
+    int at = 0;
+    for (const auto &l : lists) {
+        auto *b = new QPushButton(m_listInner);
+        b->setObjectName(QStringLiteral("listGoButton"));
+        b->setProperty("listId", l.id);
+        b->setProperty("listName", l.name);
+        b->setFocusPolicy(Qt::NoFocus);          // Space stays the plain GO
+        b->setFixedHeight(30);
+        const QFontMetrics fm(b->font());
+        // "GO · name", elided so one long name can't take the whole strip.
+        const QString full = tr("GO · %1").arg(l.name);
+        constexpr int kMaxText = 150;
+        b->setText(fm.elidedText(full, Qt::ElideRight, kMaxText));
+        b->setFixedWidth(std::min(fm.horizontalAdvance(b->text()), kMaxText) + 28);
+        b->setToolTip(l.tooltip);
+        b->setProperty("state", l.ready ? "ready" : "standby");
+        const QString id = l.id;
+        connect(b, &QPushButton::clicked, this, [this, id] { emit listGoPressed(id); });
+        m_listLayout->insertWidget(at++, b);
+    }
+    updateListGoVisibility();
+}
+
+void TransportBar::setListGoState(const QString &id, bool ready, const QString &tooltip)
+{
+    for (auto &l : m_lists)
+        if (l.id == id) { l.ready = ready; l.tooltip = tooltip; }
+    if (auto *b = listGoButton(id)) {
+        // Always clickable (a click on an empty list just says so): the state
+        // may lag a cue added from outside, and a dead button mid-show is worse.
+        b->setToolTip(tooltip);
+        restyle(b, ready ? "ready" : "standby");
+    }
+}
 
 void TransportBar::setNextCue(cues::Cue *cue)
 {
