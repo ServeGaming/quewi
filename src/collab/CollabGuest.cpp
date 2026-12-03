@@ -169,7 +169,10 @@ void CollabGuest::connectTo(const QHostAddress &address, quint16 port,
     qDeleteAll(m_incoming);
     m_incoming.clear();
     m_requested.clear();
+    m_inFlight.clear();
+    m_fetchQueue.clear();
     m_missingAt.clear();
+    m_missingTries.clear();
     m_incomingMeta.clear();
     m_lastResyncMs = 0;
     m_resyncQueued = false;
@@ -364,9 +367,20 @@ void CollabGuest::handle(const QJsonObject &msg)
         m_requested.remove(path);
         m_missingAt.insert(path, nowMs());
         delete m_incoming.take(path);
-        emit notice(tr("The host doesn't have the file %1.").arg(QFileInfo(path).fileName()));
+        fetchDone(path);
+        // It may only be missing for a moment (being copied in, a drive
+        // waking up): try again a few times before giving up on it.
+        const int tries = ++m_missingTries[path];
+        if (tries == 1)
+            emit notice(tr("The host doesn't have the file %1.").arg(QFileInfo(path).fileName()));
+        if (tries <= 3) {
+            QTimer::singleShot(10500, this, [this, path] {
+                if (m_joined && !m_requested.contains(path)) resolve(path);
+            });
+        }
     } else if (op == QLatin1String("fileSame")) {
         // Our cached copy is current; nothing to do.
+        fetchDone(msg.value(S("path")).toString());
     } else if (op == QLatin1String("bye")) {
         m_byeWhy = msg.value(S("why")).toString();
     }
@@ -477,9 +491,29 @@ QString CollabGuest::resolve(const QString &hostPath)
                 }
             }
         }
-        send(req);
+        queueFetch(req);
     }
     return have ? cached : QString();
+}
+
+void CollabGuest::queueFetch(const QJsonObject &req)
+{
+    if (m_inFlight.size() < kMaxInFlight) {
+        m_inFlight.insert(req.value(S("path")).toString());
+        send(req);
+    } else {
+        m_fetchQueue.append(req);
+    }
+}
+
+void CollabGuest::fetchDone(const QString &path)
+{
+    m_inFlight.remove(path);
+    while (m_inFlight.size() < kMaxInFlight && !m_fetchQueue.isEmpty()) {
+        const QJsonObject next = m_fetchQueue.takeFirst();
+        m_inFlight.insert(next.value(S("path")).toString());
+        send(next);
+    }
 }
 
 void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes)
@@ -512,6 +546,7 @@ void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes
         m_incomingMeta.remove(path);
         m_requested.remove(path);
         m_missingAt.insert(path, nowMs());
+        fetchDone(path);
         return;
     }
     if (offset + bytes.size() >= total) {
@@ -523,6 +558,7 @@ void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes
             if (meta.open(QIODevice::WriteOnly | QIODevice::Truncate))
                 meta.write(QJsonDocument(m_incomingMeta.value(path)).toJson(QJsonDocument::Compact));
             m_incomingMeta.remove(path);
+            fetchDone(path);
             emit fileArrived(path, finalPath);
         } else {
             f->remove();
@@ -530,6 +566,7 @@ void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes
             m_incomingMeta.remove(path);
             m_requested.remove(path);
             m_missingAt.insert(path, nowMs());
+            fetchDone(path);
             emit notice(tr("Couldn't save %1.").arg(QFileInfo(path).fileName()));
         }
     }

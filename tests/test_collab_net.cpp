@@ -760,6 +760,27 @@ private slots:
         QCOMPARE(arrived.first().at(0).toString(), path);
     }
 
+    // A show with far more files than the host's per-guest queue: the guest
+    // paces its requests, so every one arrives.
+    void manyFilesAllArrive()
+    {
+        QTemporaryDir dir;
+        constexpr int n = 100;
+        for (int i = 0; i < n; ++i) {
+            const QString path = writeFile(dir, S("f%1.wav").arg(i), QByteArray(2000 + i, char(i)));
+            QFile::remove(CollabGuest::cachePathFor(path));
+            auto audio = std::make_unique<audio::AudioCue>();
+            audio->setField(S("filePath"), path);
+            L(*m_ws)->insertCue(L(*m_ws)->cueCount(), std::move(audio));
+        }
+        m_rigs.push_back(std::make_unique<Rig>());
+        Rig *r = m_rigs.back().get();
+        r->g->setUseLocalFiles(false);          // fetch everything, as a real guest would
+        QSignalSpy arrived(r->g.get(), &CollabGuest::fileArrived);
+        r->g->connectTo(kLocal, m_host->port(), S("Many"), m_host->code());
+        QTRY_COMPARE_WITH_TIMEOUT(arrived.count(), n, 30000);
+    }
+
     void fileNotInShowIsMissing()
     {
         QTemporaryDir dir;

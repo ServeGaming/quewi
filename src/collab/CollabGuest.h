@@ -134,6 +134,15 @@ private:
     QPointer<core::Workspace> m_ws;
     WorkspaceMirror *m_mirror = nullptr;
     QSet<QString> m_requested;                 // host paths asked for this connection
+    // Pacing: at most kMaxInFlight file requests out at once; the rest wait
+    // here (a show with hundreds of files must not trip the host's per-guest
+    // queue cap, and the first files should arrive first).
+    static constexpr int kMaxInFlight = 8;
+    QSet<QString> m_inFlight;
+    QHash<QString, int> m_missingTries;          // fileMissing answers per path
+    QList<QJsonObject> m_fetchQueue;
+    void queueFetch(const QJsonObject &req);
+    void fetchDone(const QString &path);
     QHash<QString, qint64> m_missingAt;        // host path -> when the host said it lacks it
     QHash<QString, QJsonObject> m_incomingMeta; // host path -> {size, mtime} from the first chunk
     qint64 m_lastResyncMs = 0;                 // our last resyncReq
