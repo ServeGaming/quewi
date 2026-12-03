@@ -69,7 +69,7 @@ batch can't apply (unknown id, edits not allowed). The guest replaces its mirror
 ## Session messages (kind 0 JSON, field `op`)
 
 Guest → host: `hello {name, code, protocol: 1, appVersion}`, `ops {ops: [...]}`,
-`presence {cue}` (cue id or null), `go`, `panic`, `save`, `fileReq {path}`,
+`presence {cue}` (cue id or null), `go`, `panic`, `save`, `fileReq {path, size?, mtime?}`,
 `resyncReq` (the guest dropped its own edits because editing is off, or it
 drifted: please send a fresh snapshot), `bye`.
 
@@ -77,9 +77,9 @@ Host → guest: `welcome {guestId, hostName, showName, snapshot, state, people}`
 `refused {why}` (bad code / protocol / full; then close), `ops {ops, by}`,
 `resync {snapshot}`, `state {standby, playing: [ids], locked, allowEdit,
 allowGo, dirty, path}`, `people {people: [{id, name, cue, host}]}`,
-`notice {text}`, `fileMissing {path}`, `bye {why}` (the host stopped sharing or
+`notice {text}`, `fileMissing {path}`, `fileSame {path}`, `bye {why}` (the host stopped sharing or
 removed this guest; then it closes). File data uses kind 1 frames with header
-`{path, offset, total}`, 256 KiB per chunk.
+`{path, offset, total, size, mtime}`, 256 KiB per chunk.
 
 Beacon (UDP broadcast to 53561 every 1 s, plain JSON):
 `{"quewiCollab":1, "name": <host computer name>, "show": <show name>, "port": <tcp port>}`.
@@ -88,19 +88,58 @@ Beacon (UDP broadcast to 53561 every 1 s, plain JSON):
 
 Guests keep cue payloads' `filePath` as the **host's** path (so nothing
 round-trips a changed path). `audio::setPathResolver(fn)` lets the guest map a
-host path to a local file: same path if it exists locally, else the cached copy
-in `QStandardPaths::CacheLocation/collab/<sha1(hostPath)>/<fileName>`, else
-empty (not available yet → the cue is not loaded, no error). When a file
-arrives the guest re-prepares the cues that use it. The host serves only paths
-that some cue in the workspace currently uses.
+host path to a local file: same path if it exists locally (kept as is: the
+guest can't know the host's size before fetching, so a different file at the
+same path on the guest's machine wins), else the cached copy in
+`QStandardPaths::CacheLocation/collab/<sha1(hostPath)>/<fileName>`, else empty
+(not available yet -> the cue is not loaded, no error). When a file arrives the
+guest re-prepares the cues that use it.
+
+Staleness: the first chunk header carries `size` and `mtime` (ms); the guest
+keeps them in `<cached file>.meta`. Once per connection per path the guest asks
+(`fileReq`, with its cached `size`/`mtime` if it has a copy and uses the copy
+meanwhile); the host answers `fileSame {path}` if they match, otherwise streams
+the file, which replaces the cached one. `fileMissing` makes the guest forget
+the request; the same path is not asked for again within 10 s.
 
 ## Security
 
 Join code: 6 random digits made when hosting starts, shown on the host. Wrong
-code → `refused` and close; 5 wrong codes from one address → that address is
-ignored for 60 s. Messages > 64 MiB close the connection. Only workspace edits,
-presence, GO/Panic (when allowed), save and file reads for files in the show
-are possible — no arbitrary paths, no other OSC-style commands.
+code -> `refused` and close; 5 wrong codes from one address -> that address is
+ignored for 60 s (checked when a connection opens **and** when its hello
+arrives, so a burst of already-open connections can't dodge it).
+
+Before a guest has joined: at most 8 unauthenticated connections (3 per
+address), a frame may be at most 64 KiB, and no valid hello within 5 s closes
+the connection. After joining frames up to 64 MiB are allowed.
+
+Edits, `save` (needs edit rights and no lock), GO/Panic (when allowed) and file
+reads are the only things a guest can do. A guest may request at most one full
+resync per 2 s (more are answered once the window is over); presence updates
+are coalesced to one `people` broadcast per 200 ms.
+
+**Files a guest can read.** The host serves a path only if it is on the host's
+allow-list: every `filePath` (any depth, objects and arrays) present when
+hosting started or when `setWorkspace` was called, plus those introduced by the
+**host's own** edits (changes its mirror sees that did not come from applying a
+guest batch; the first half of a move doesn't count). A path a guest's ops put
+into a cue is never servable unless it was already allowed. On top of that: no
+UNC / network paths (`\\...`, `//...`), absolute local paths only, a regular
+file, and a media extension (audio: wav aif aiff mp3 m4a aac flac ogg opus wma
+caf; video: mp4 mov m4v mkv avi webm wmv; images: png jpg jpeg gif bmp tif tiff
+webp). Per guest: up to 4 files stream at once, up to 64 requests wait; beyond
+that the answer is `fileMissing` (the guest asks again later). Messages
+> 64 MiB close the connection.
+
+**Derived payload keys.** Values a cue computes at runtime (an audio cue's
+`durationSeconds` once its file decodes; `sound.durationSeconds` in a video
+cue) are listed in `WorkspaceMirror::derivedKeys(type)`. They are never diffed
+or sent; if received they are applied harmlessly. (A fade/wait cue's
+`durationSeconds` is a real edit and is not in the list.) A read-only guest
+asks for a resync only when a dropped op holds a real edit, at most every 2 s.
+
+**Undo.** Whenever a batch removes a cue list (either mode) that workspace's
+undo stack is cleared afterwards: its commands hold raw `CueList*`.
 
 ## Testing
 

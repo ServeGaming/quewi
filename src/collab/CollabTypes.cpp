@@ -1,6 +1,8 @@
 #include "collab/CollabTypes.h"
 
 #include <QJsonArray>
+#include <QJsonObject>
+#include <QUuid>
 
 namespace quewi::collab {
 

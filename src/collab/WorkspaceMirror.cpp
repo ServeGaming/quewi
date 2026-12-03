@@ -12,6 +12,13 @@
 #include "show/ShowFile.h"
 
 #include <QTimer>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QList>
+#include <QSet>
+#include <QStringList>
+#include <QUuid>
 
 #include <utility>
 
@@ -80,6 +87,46 @@ WorkspaceMirror::WorkspaceMirror(core::Workspace *ws, QObject *parent)
 
 WorkspaceMirror::~WorkspaceMirror() = default;
 
+QStringList WorkspaceMirror::derivedKeys(const QString &cueType)
+{
+    if (cueType == QLatin1String("audio")) return { S("durationSeconds") };
+    if (cueType == QLatin1String("video")) return { S("sound.durationSeconds") };
+    return {};
+}
+
+QJsonObject WorkspaceMirror::stripDerived(const QString &cueType, QJsonObject payload)
+{
+    for (const QString &key : derivedKeys(cueType)) {
+        const int dot = int(key.indexOf(QLatin1Char('.')));
+        if (dot < 0) {
+            payload.remove(key);
+        } else {
+            const QString outer = key.left(dot);
+            if (payload.value(outer).isObject()) {
+                QJsonObject inner = payload.value(outer).toObject();
+                inner.remove(key.mid(dot + 1));
+                payload.insert(outer, inner);
+            }
+        }
+    }
+    return payload;
+}
+
+bool WorkspaceMirror::hasRealChange(const QJsonArray &ops) const
+{
+    for (const auto &v : ops) {
+        const auto op = v.toObject();
+        if (op.value(S("op")).toString() != QLatin1String("cueSet")) return true;
+        QString type;
+        if (m_ws) {
+            if (auto *list = findList(*m_ws, QUuid(op.value(S("list")).toString())))
+                if (auto *cue = findCue(*list, QUuid(op.value(S("id")).toString()))) type = cue->typeKey();
+        }
+        if (!stripDerived(type, op.value(S("fields")).toObject()).isEmpty()) return true;
+    }
+    return false;
+}
+
 QJsonArray WorkspaceMirror::currentLists() const
 {
     QJsonArray a;
@@ -123,7 +170,7 @@ void WorkspaceMirror::attachCue(CueList *list, cues::Cue *cue)
     if (!cue) return;
     disconnect(cue, &cues::Cue::changed, this, nullptr);
     connect(cue, &cues::Cue::changed, this, [this, cue] { onCueChanged(cue); });
-    m_lastPayload.insert(cue->id(), cue->toPayload());
+    m_lastPayload.insert(cue->id(), stripDerived(cue->typeKey(), cue->toPayload()));
     m_cueList.insert(cue->id(), list->id());
 }
 
@@ -167,7 +214,7 @@ void WorkspaceMirror::onCueChanged(cues::Cue *cue)
     auto it = m_lastPayload.find(id);
     if (it == m_lastPayload.end()) return;
 
-    const QJsonObject now = cue->toPayload();
+    const QJsonObject now = stripDerived(cue->typeKey(), cue->toPayload());
     const QJsonObject &last = it.value();
     QJsonObject fields;
     for (auto n = now.begin(); n != now.end(); ++n)
@@ -371,14 +418,15 @@ WorkspaceMirror::ApplyResult WorkspaceMirror::applyOps(const QJsonArray &ops, bo
     // Replace a cue's payload as a whole.
     auto setPayload = [&](cues::Cue *cue, const QJsonObject &payload) {
         const QJsonObject cur = cue->toPayload();
-        if (cur == payload) return;
+        const QString type = cue->typeKey();
+        if (stripDerived(type, cur) == stripDerived(type, payload)) return;
         if (undo) {
             push(new core::SetCuePayloadCommand(cue, cur, payload));
         } else {
             cue->fromPayload(payload);
             cue->notifyChanged();
         }
-        m_lastPayload.insert(cue->id(), cue->toPayload());
+        m_lastPayload.insert(cue->id(), stripDerived(type, cue->toPayload()));
     };
 
     for (int i = 0; i < ops.size(); ++i) {
@@ -467,8 +515,14 @@ WorkspaceMirror::ApplyResult WorkspaceMirror::applyOps(const QJsonArray &ops, bo
         } else if (kind == QLatin1String("lists")) {
             const auto desired = op.value(S("lists")).toArray();
             const auto before = currentLists();
+            QSet<QUuid> idsBefore;
+            for (const auto &l : ws.cueLists()) idsBefore.insert(l->id());
             applyLists(desired);
             if (currentLists() != before) res.structural = true;
+            QSet<QUuid> idsAfter;
+            for (const auto &l : ws.cueLists()) idsAfter.insert(l->id());
+            for (const auto &id : idsBefore)
+                if (!idsAfter.contains(id)) res.listRemoved = true;
 
         } else if (kind == QLatin1String("section")) {
             const QString name = op.value(S("name")).toString();
@@ -485,6 +539,9 @@ WorkspaceMirror::ApplyResult WorkspaceMirror::applyOps(const QJsonArray &ops, bo
     }
 
     if (macroOpen) ws.undoStack()->endMacro();
+    // Undo commands hold raw CueList* / row numbers: once a list is gone they
+    // would dangle. (MainWindow::removeCueListAt does the same.)
+    if (res.listRemoved) ws.undoStack()->clear();
     if (!undo) --m_applying;
     return res;
 }

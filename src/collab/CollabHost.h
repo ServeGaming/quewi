@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QUuid>
 #include <QVector>
@@ -57,6 +58,13 @@ public:
 
     void kick(const QUuid &guestId, const QString &why);
 
+    // Pre-auth limits (tests shorten the timeout): a connection that hasn't
+    // sent a valid hello within this long is closed. Default 5000.
+    void setHelloTimeoutMs(int ms) { m_helloTimeoutMs = ms; }
+
+    // Files a guest may be sent (see docs/dev/collaboration.md, Security).
+    bool canServe(const QString &path) const;
+
 signals:
     void peopleChanged();
     void guestJoined(const QString &name);
@@ -77,10 +85,13 @@ private:
     void handle(Guest *g, const QJsonObject &msg);
     void send(Guest *g, const QJsonObject &msg);
     void broadcast(const QJsonObject &msg, Guest *except = nullptr);
-    void sendFile(Guest *g, const QString &path);
-    bool fileIsInShow(const QString &path) const;
+    void sendFile(Guest *g, const QJsonObject &req);
+    void rebuildServable();
     void sendPeople();
+    void schedulePeople();
     void sendResync(Guest *g);
+    void requestResync(Guest *g);      // rate limited: one per 2 s per guest
+    Guest *guestForSocket(const QTcpSocket *sock) const;
     void onMirrorOps(const QJsonArray &ops);
     void sendBeacon();
     void flushState();
@@ -108,6 +119,10 @@ private:
     void dropGuest(Guest *g, const QString &why = {});
     void sendBye(Guest *g, const QString &why);
     QString m_lastEditor;                            // name on the batch being applied
+    QSet<QString> m_servable;                        // files the host itself put in the show
+    int m_helloTimeoutMs = 5000;
+    QTimer *m_peopleTimer = nullptr;
+    qint64 m_lastPeopleMs = 0;
 };
 
 } // namespace quewi::collab

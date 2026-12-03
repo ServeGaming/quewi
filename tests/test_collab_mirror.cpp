@@ -1,6 +1,15 @@
 #include <QJsonArray>
 #include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QFile>
 #include <QTest>
+#include <QColor>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QList>
+#include <QStringList>
+#include <QUuid>
+#include <QVariant>
 
 #include "audio/AudioCue.h"
 #include "collab/CollabTypes.h"
@@ -595,6 +604,110 @@ private slots:
         host.undoStack()->push(new core::RemoveCueCommand(L(host, 0), 0));
         settle();
         QCOMPARE(J(host), J(*gb)); QCOMPARE(J(host), J(*gc));
+    }
+
+    // ── review fixes ────────────────────────────────────────────────────
+
+    // Derived payload keys never become ops, whatever the cue does at runtime.
+    void derivedKeysAreNotEdits()
+    {
+        QCOMPARE(WorkspaceMirror::derivedKeys(QStringLiteral("audio")), QStringList{ QStringLiteral("durationSeconds") });
+        QVERIFY(WorkspaceMirror::derivedKeys(QStringLiteral("fade")).isEmpty());   // a fade's duration IS an edit
+        QJsonObject p{ { "durationSeconds", 3.0 }, { "gainDb", -1.0 } };
+        QCOMPARE(WorkspaceMirror::stripDerived(QStringLiteral("audio"), p), (QJsonObject{ { "gainDb", -1.0 } }));
+        QCOMPARE(WorkspaceMirror::stripDerived(QStringLiteral("fade"), p), p);
+        QJsonObject v{ { "sound", QJsonObject{ { "durationSeconds", 2.0 }, { "pan", 0.5 } } } };
+        QCOMPARE(WorkspaceMirror::stripDerived(QStringLiteral("video"), v),
+                 (QJsonObject{ { "sound", QJsonObject{ { "pan", 0.5 } } } }));
+
+        Workspace host;
+        buildRich(host);
+        WorkspaceMirror m(&host);
+        auto *audioCue = L(host, 0)->cueAt(1);     // the "Overture" audio cue
+        auto *fadeCue = L(host, 0)->cueAt(2);
+
+        // A received durationSeconds on an audio cue: no undo step, no ops.
+        const int undoBefore = host.undoStack()->count();
+        const QJsonArray derivedOnly{ QJsonObject{ { "op", "cueSet" }, { "list", L(host, 0)->id().toString() },
+                                                   { "id", audioCue->id().toString() },
+                                                   { "fields", QJsonObject{ { "durationSeconds", 99.0 } } } } };
+        QSignalSpy spy(&m, &WorkspaceMirror::opsReady);
+        QVERIFY(m.applyOps(derivedOnly, true, "x").ok);
+        m.flush();
+        QCOMPARE(host.undoStack()->count(), undoBefore);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(!m.hasRealChange(derivedOnly));
+
+        // The same key on a fade cue is a real edit.
+        const QJsonArray fadeEdit{ QJsonObject{ { "op", "cueSet" }, { "list", L(host, 0)->id().toString() },
+                                                { "id", fadeCue->id().toString() },
+                                                { "fields", QJsonObject{ { "durationSeconds", 7.5 } } } } };
+        QVERIFY(m.hasRealChange(fadeEdit));
+        QVERIFY(m.applyOps(fadeEdit, true, "x").ok);
+        QCOMPARE(fadeCue->field(QStringLiteral("durationSeconds")).toDouble(), 7.5);
+    }
+
+    // The real thing: a file decoding fills in durationSeconds and emits changed().
+    void decodingAFileEmitsNoOps()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString wav = dir.filePath(QStringLiteral("tone.wav"));
+        {
+            QByteArray pcm(16000, 0);                       // 0.5 s of silence, 16 kHz mono 16-bit
+            QByteArray h;
+            auto le32 = [&](quint32 v) { for (int i = 0; i < 4; ++i) h.append(char((v >> (8 * i)) & 0xff)); };
+            auto le16 = [&](quint16 v) { for (int i = 0; i < 2; ++i) h.append(char((v >> (8 * i)) & 0xff)); };
+            h.append("RIFF"); le32(36 + quint32(pcm.size())); h.append("WAVEfmt "); le32(16); le16(1); le16(1);
+            le32(16000); le32(32000); le16(2); le16(16); h.append("data"); le32(quint32(pcm.size()));
+            QFile f(wav);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(h + pcm);
+        }
+        Workspace host;
+        auto list = std::make_unique<CueList>(QStringLiteral("Main"));
+        auto a = std::make_unique<audio::AudioCue>();
+        a->setField(QStringLiteral("filePath"), wav);
+        auto *cue = a.get();
+        list->insertCue(0, std::move(a));
+        host.addCueList(std::move(list));
+        WorkspaceMirror m(&host);
+        QSignalSpy spy(&m, &WorkspaceMirror::opsReady);
+        cue->prepare();
+        QTRY_VERIFY_WITH_TIMEOUT(cue->toPayload().contains(QStringLiteral("durationSeconds")), 5000);
+        QTest::qWait(100);
+        m.flush();
+        QCOMPARE(spy.count(), 0);
+    }
+
+    // A cue list removed by a batch takes the undo history with it (its
+    // commands hold raw CueList pointers).
+    void listRemovalClearsUndoInBothModes()
+    {
+        for (const bool undo : { true, false }) {
+            Workspace host;
+            buildRich(host);
+            WorkspaceMirror m(&host);
+            auto *listB = L(host, 1);
+            const QUuid keep = L(host, 0)->id();
+            QVERIFY(listB->cueCount() > 0);
+            edit(host, listB->cueAt(0), "name", "in B");
+            host.undoStack()->push(new core::InsertCueCommand(listB, 0, memo(QStringLiteral("B2"))));
+            QVERIFY(host.undoStack()->count() >= 2);
+
+            const QJsonArray ops{ QJsonObject{ { "op", "lists" },
+                                               { "lists", QJsonArray{ WJ::listMeta(*L(host, 0)),
+                                                                      WJ::listMeta(*L(host, 2)),
+                                                                      WJ::listMeta(*L(host, 3)) } } } };
+            const auto r = m.applyOps(ops, undo, "Edit by G");
+            QVERIFY(r.ok);
+            QVERIFY(r.listRemoved);
+            QCOMPARE(host.cueLists().size(), size_t(3));
+            QCOMPARE(host.undoStack()->count(), 0);
+            host.undoStack()->undo();      // nothing to undo, and no dangling list
+            host.undoStack()->redo();
+            QCOMPARE(L(host, 0)->id(), keep);
+        }
     }
 
     void audioPathResolverIsUsed()
