@@ -7,6 +7,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <algorithm>
+#include <QSizePolicy>
 #include <QStyle>
 #include <QVBoxLayout>
 
@@ -54,6 +57,8 @@ TransportBar::TransportBar(QWidget *parent)
 
     m_nextLabel = new QLabel(tr("—"), this);
     m_nextLabel->setObjectName(QStringLiteral("nextLabel"));
+    m_nextLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_nextLabel->setMinimumWidth(80);
     nextStack->addWidget(m_nextLabel);
 
     layout->addLayout(nextStack, 1);
@@ -229,12 +234,28 @@ void TransportBar::setNextCue(cues::Cue *cue)
         m_goButton->style()->polish(m_goButton);
     }
     if (!cue) {
-        m_nextLabel->setText(tr("—"));
-        return;
+        m_nextText = tr("—");
+    } else {
+        const auto numStr = QString::number(cue->number(), 'f', 2);
+        const auto name = cue->name().isEmpty() ? cue->typeName() : cue->name();
+        m_nextText = QStringLiteral("%1   %2").arg(numStr, name);
     }
-    const auto numStr = QString::number(cue->number(), 'f', 2);
-    const auto name = cue->name().isEmpty() ? cue->typeName() : cue->name();
-    m_nextLabel->setText(QStringLiteral("%1   %2").arg(numStr, name));
+    elideNext();
+}
+
+void TransportBar::elideNext()
+{
+    if (!m_nextLabel) return;
+    const QString shown = m_nextLabel->fontMetrics().elidedText(
+        m_nextText, Qt::ElideRight, std::max(0, m_nextLabel->width()));
+    m_nextLabel->setText(shown);
+    m_nextLabel->setToolTip(shown == m_nextText ? QString() : m_nextText);
+}
+
+void TransportBar::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    elideNext();
 }
 
 } // namespace quewi::ui

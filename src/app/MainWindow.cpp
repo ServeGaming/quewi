@@ -641,6 +641,21 @@ void MainWindow::buildLayout()
     // it's up); "make standby" moves the cue list's playhead.
     m_matrixView = new ui::MatrixView(central);
     m_centerStack->addWidget(m_matrixView); // index 3 = matrix view
+    // A stacked widget is as wide as its WIDEST page, shown or not: the
+    // soundboard (1025 px) and Matrix List pages held the cue list's side of
+    // the window that wide all the time, so the Inspector was squeezed down
+    // whatever width you gave it. Only the page on screen claims width.
+    for (QStackedWidget *stack : { m_centerStack, m_modeStack }) {
+        auto onlyCurrentClaims = [stack](int current) {
+            for (int i = 0; i < stack->count(); ++i)
+                stack->widget(i)->setSizePolicy(
+                    i == current ? QSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred)
+                                 : QSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored));
+            stack->updateGeometry();
+        };
+        connect(stack, &QStackedWidget::currentChanged, this, onlyCurrentClaims);
+        onlyCurrentClaims(stack->currentIndex());
+    }
     wireMatrixView(m_matrixView);
     connect(m_matrixView, &ui::MatrixView::standbyRequested, this, [this](const QUuid &id) {
         auto *list = m_model ? m_model->cueList() : nullptr;

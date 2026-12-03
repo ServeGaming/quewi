@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased (next version)
+
+### Fixed
+
+- **The Inspector keeps the width you give it.** Selecting a cue no longer
+  shrinks it. The soundboard and Matrix List pages, even when hidden, held
+  the cue list's side of the window wide, and the NEXT line grew with each
+  cue's name; on a laptop screen that squeezed the Inspector on every
+  selection. Long names in NEXT now end in "…" (hover for the full name).
+
 ## 1.3.4 (2026-12-03)
 
 ### New

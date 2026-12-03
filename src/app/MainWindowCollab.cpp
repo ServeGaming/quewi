@@ -15,6 +15,7 @@
 #include "ui/CollabDialog.h"
 #include "ui/CollabPanel.h"
 #include "ui/CueListView.h"
+#include "ui/TransportBar.h"
 #include "osc/OscEngine.h"
 #include "ui/MixView.h"
 #include "ui/Notifications.h"
@@ -501,6 +502,33 @@ void MainWindow::registerTestHooks()
                     qPrintable(ok ? summary : error));
             fflush(stderr);
         }, Qt::QueuedConnection);
+    });
+    // [i width] sets the Inspector dock's width (as dragging the divider
+    // would); replies /quewi/test/reply/inspectorWidth i with the width.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/inspectorWidth"), [this](const osc::Message &m) {
+        osc::Destination to;
+        to.host = m_oscEngine->lastSenderHost();
+        to.port = m_oscEngine->lastSenderPort();
+        to.transport = osc::Destination::Udp;
+        int set = -1;
+        if (!m.args.empty() && std::holds_alternative<qint32>(m.args[0].value))
+            set = std::get<qint32>(m.args[0].value);
+        QMetaObject::invokeMethod(this, [this, to, set] {
+            if (set > 0 && m_inspectorDock)
+                resizeDocks({ m_inspectorDock }, { set }, Qt::Horizontal);
+            osc::Message r;
+            r.address = QStringLiteral("/quewi/test/reply/inspectorWidth");
+            r.args = { osc::Argument::i(m_inspectorDock ? m_inspectorDock->width() : -1) };
+            // And the minimum the rest of the window claims (what squeezes it).
+            if (auto *c = centralWidget()) r.args.push_back(osc::Argument::i(c->minimumSizeHint().width()));
+            m_oscEngine->sendReply(to, r);
+        }, Qt::QueuedConnection);
+    });
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/windowSize"), [this](const osc::Message &m) {
+        if (m.args.size() < 2 || !std::holds_alternative<qint32>(m.args[0].value)
+            || !std::holds_alternative<qint32>(m.args[1].value)) return;
+        const int w = std::get<qint32>(m.args[0].value), h = std::get<qint32>(m.args[1].value);
+        QMetaObject::invokeMethod(this, [this, w, h] { resize(w, h); }, Qt::QueuedConnection);
     });
     m_oscEngine->subscribe(QStringLiteral("/quewi/test/grab"), [this](const osc::Message &m) {
         if (m.args.empty() || !std::holds_alternative<QString>(m.args[0].value)) return;

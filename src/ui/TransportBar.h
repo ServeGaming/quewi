@@ -47,7 +47,15 @@ signals:
     void pausePressed();
     void fadeAllPressed();
 
+protected:
+    void resizeEvent(QResizeEvent *e) override;
+
 private:
+    // The NEXT line, shortened with "…" to the room it has. It must never
+    // ask for more: its width used to follow the cue's name, so every
+    // selection resized the window's middle and squeezed the Inspector.
+    void elideNext();
+    QString m_nextText;
     QPointer<cues::Cue> m_nextCue;
     QLabel      *m_nextLabel = nullptr;
     QPushButton *m_goButton  = nullptr;
