@@ -46,6 +46,9 @@ quewi_add_test(console_link Qt6::Test quewi_mix)
 quewi_add_test(x32_link     Qt6::Test Qt6::Network quewi_mix)
 quewi_add_test(mix_show     Qt6::Test quewi_mix)
 quewi_add_test(tmix_import  Qt6::Test Qt6::Sql quewi_mix)
+# QLab workspace import: the binary plist / NSKeyedArchiver readers and the cue mapping.
+quewi_add_test(qlab_import  Qt6::Test Qt6::Sql quewi_show)
+target_compile_definitions(test_qlab_import PRIVATE QLAB_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qlab")
 # Collaboration: workspace <-> JSON, and the mirror's ops applied to a second workspace.
 quewi_add_test(collab_mirror Qt6::Test Qt6::Network quewi_collab)
 # Collaboration over TCP/UDP on 127.0.0.1: host + guests, edits, files, safety.

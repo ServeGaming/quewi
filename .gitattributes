@@ -12,3 +12,6 @@
 *.mp3 binary
 *.mp4 binary
 *.mov binary
+tests/fixtures/qlab/*.qlab5 binary
+tests/fixtures/qlab/*.plist binary
+tests/fixtures/qlab/audio/*.wav binary
