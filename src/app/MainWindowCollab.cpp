@@ -15,10 +15,14 @@
 #include "ui/CollabDialog.h"
 #include "ui/CollabPanel.h"
 #include "ui/CueListView.h"
+#include "osc/OscEngine.h"
 #include "ui/Notifications.h"
 #include "video/VideoCue.h"
 
 #include <QAction>
+#include <QSignalBlocker>
+#include <QMetaObject>
+#include <QPixmap>
 #include <QDockWidget>
 #include <QHostInfo>
 #include <QMenu>
@@ -98,8 +102,15 @@ bool MainWindow::startHosting(quint16 port, const QString &code)
     }
     ensureCollabHost();
     if (!code.isEmpty()) m_collabHost->setCode(code);
+    // Test hook: start with "Guests can GO" on.
+    if (qEnvironmentVariableIsSet("QUEWI_COLLAB_ALLOW_GO")) m_collabAllowGo = true;
     if (!m_collabHost->isRunning()
-        && !m_collabHost->start(m_workspace.get(), computerName(), port)) {
+        && !m_collabHost->start(m_workspace.get(), computerName(), port,
+                                // Test copies listen on this computer only
+                                // (no firewall prompt): QUEWI_COLLAB_BIND=127.0.0.1.
+                                qEnvironmentVariableIsSet("QUEWI_COLLAB_BIND")
+                                    ? QHostAddress(qEnvironmentVariable("QUEWI_COLLAB_BIND"))
+                                    : QHostAddress(QHostAddress::AnyIPv4))) {
         statusBar()->showMessage(tr("Couldn't host: %1").arg(m_collabHost->error()), 8000);
         return false;
     }
@@ -327,6 +338,9 @@ void MainWindow::joinSession(const QHostAddress &address, quint16 port,
                         ac->reloadFile();
         });
     }
+    // Test hook: fetch every file from the host even if the same path exists
+    // here (two quewis on one computer share a disk).
+    m_collabGuest->setUseLocalFiles(!qEnvironmentVariableIsSet("QUEWI_COLLAB_FETCH_ALL"));
     m_collabGuest->connectTo(address, port, name, code);
 }
 
@@ -409,6 +423,30 @@ void MainWindow::leaveCollab()
         return;
     }
     if (collabGuestJoined()) m_collabGuest->leave();   // → left("") → onGuestLeft
+}
+
+// End-to-end test hooks, only with QUEWI_TEST_HOOKS set (tests/e2e):
+//   /quewi/test/showMode i     — Show Mode on/off, no PIN (a PIN prompt would
+//                                hang an offscreen test copy)
+//   /quewi/test/grab s         — save a picture of the window to that path
+void MainWindow::registerTestHooks()
+{
+    if (!qEnvironmentVariableIsSet("QUEWI_TEST_HOOKS") || !m_oscEngine) return;
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/showMode"), [this](const osc::Message &m) {
+        const bool on = !m.args.empty() && std::holds_alternative<qint32>(m.args[0].value)
+                        && std::get<qint32>(m.args[0].value) != 0;
+        QMetaObject::invokeMethod(this, [this, on] {
+            m_showMode = on;
+            if (m_actShowMode) { QSignalBlocker b(m_actShowMode); m_actShowMode->setChecked(on); }
+            applyShowMode();
+            updateCollabState();
+        }, Qt::QueuedConnection);
+    });
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/grab"), [this](const osc::Message &m) {
+        if (m.args.empty() || !std::holds_alternative<QString>(m.args[0].value)) return;
+        const QString path = std::get<QString>(m.args[0].value);
+        QMetaObject::invokeMethod(this, [this, path] { grab().save(path); }, Qt::QueuedConnection);
+    });
 }
 
 // The cue the operator is on, for the people list.

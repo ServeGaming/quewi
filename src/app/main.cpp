@@ -425,6 +425,7 @@ int main(int argc, char *argv[])
     if (parser.isSet(selftestOpt)) {
         QTimer::singleShot(200, &app, &QCoreApplication::quit);
     }
+    w.registerTestHooks();
     if (parser.isSet(collabHostOpt)) {
         const quint16 port = quint16(qEnvironmentVariableIntValue("QUEWI_COLLAB_PORT"));
         const QString code = parser.value(collabHostOpt);

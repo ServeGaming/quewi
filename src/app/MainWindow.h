@@ -57,6 +57,7 @@ public:
     // Collaboration (MainWindowCollab.cpp). Public for the --collab-host /
     // --collab-join test flags. code "" = a random one.
     bool startHosting(quint16 port, const QString &code);
+    void registerTestHooks();   // QUEWI_TEST_HOOKS only
     void joinSession(const QHostAddress &address, quint16 port,
                      const QString &name, const QString &code);
 

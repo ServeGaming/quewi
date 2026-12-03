@@ -112,6 +112,8 @@ private:
     void send(const QJsonObject &msg);
     void loadSnapshot(const QJsonObject &snap);
     void onMirrorOps(const QJsonArray &ops);
+    // resolve() every "filePath" in a snapshot or ops (requests what's missing).
+    void fetchFilesIn(const QJsonValue &v);
     void finish(const QString &why);   // emits left() once per connection
 
     QTcpSocket *m_sock = nullptr;

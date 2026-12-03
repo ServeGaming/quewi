@@ -327,6 +327,7 @@ void CollabGuest::handle(const QJsonObject &msg)
                 m_ws->undoStack()->clear();
                 emit undoReset();
             }
+            fetchFilesIn(QJsonValue(ops));
         }
     } else if (op == QLatin1String("state")) {
         const auto s = HostState::fromJson(msg.value(S("state")).toObject());
@@ -378,6 +379,26 @@ void CollabGuest::attach(core::Workspace *ws)
     m_mirror = new WorkspaceMirror(ws, this);
     connect(m_mirror, &WorkspaceMirror::opsReady, this, &CollabGuest::onMirrorOps);
     if (m_leftEmitted) m_mirror->setMuted(true);
+    // Ask for every file the show uses now, not when a cue first loads: a
+    // cue nobody has selected yet would otherwise have no waveform and no
+    // audition until someone did, and the file could arrive mid-scene.
+    fetchFilesIn(QJsonValue(WorkspaceJson::toJson(*ws)));
+}
+
+void CollabGuest::fetchFilesIn(const QJsonValue &v)
+{
+    if (!m_joined) return;
+    if (v.isObject()) {
+        const QJsonObject o = v.toObject();
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            if (it.key() == QLatin1String("filePath") && it.value().isString())
+                resolve(it.value().toString());      // asks the host once if needed
+            else if (it.value().isObject() || it.value().isArray())
+                fetchFilesIn(it.value());
+        }
+    } else if (v.isArray()) {
+        for (const auto &e : v.toArray()) fetchFilesIn(e);
+    }
 }
 
 // ── files ───────────────────────────────────────────────────────────────

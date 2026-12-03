@@ -698,6 +698,28 @@ private slots:
         QCOMPARE(vgot.readAll(), QByteArray("tiny"));
     }
 
+    // A cue the host adds (or points at a new file) is fetched straight away,
+    // without anyone on the guest loading it first.
+    void newFilesAreFetchedWithoutAsking()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(S("added-later.wav"));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QByteArray(70000, 'x'));
+        f.close();
+        Rig *a = joined(S("Alice"));
+        a->g->setUseLocalFiles(false);
+        QSignalSpy arrived(a->g.get(), &CollabGuest::fileArrived);
+        QFile::remove(CollabGuest::cachePathFor(path));
+
+        auto audio = std::make_unique<audio::AudioCue>();
+        audio->setField(S("filePath"), path);
+        L(*m_ws)->insertCue(0, std::move(audio));
+        QTRY_COMPARE_WITH_TIMEOUT(arrived.count(), 1, 10000);
+        QCOMPARE(arrived.first().at(0).toString(), path);
+    }
+
     void fileNotInShowIsMissing()
     {
         QTemporaryDir dir;
