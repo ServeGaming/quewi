@@ -183,6 +183,19 @@ def main():
     check("guest edit reaches the host", wait_for(lambda: (names(host) or ["", ""])[1] == "Bravo (Sam)", "host sees A"))
     check("guest edit reaches the other guest", wait_for(lambda: (names(b) or ["", ""])[1] == "Bravo (Sam)", "B sees A"))
 
+    # Edit history: everyone sees who changed what, with the editor's name.
+    def history(r):
+        v = r.ask("/quewi/test/history", "/quewi/test/reply/history")
+        return json.loads(v[0]) if v else None
+    def has_sam_rename(r):
+        h = history(r)
+        return h and any(x["who"] == "Sam" and "Bravo (Sam)" in x["text"] for x in h["entries"])
+    check("the host's history says Sam renamed the cue", wait_for(lambda: has_sam_rename(host), "host history"))
+    check("the other guest's history says Sam renamed it too", wait_for(lambda: has_sam_rename(b), "B history"))
+    hh = history(host)
+    check("the host's own edit is under the host's name",
+          hh and any(x["who"] == hh["me"] and "Alpha (host)" in x["text"] for x in hh["entries"]))
+
     # A guest adds a cue; then the host undoes it (guest edits are undoable on the host).
     b.send("/quewi/cue/add", "memo", 3.0, "Charlie (Priya)")
     check("guest add reaches host + other guest",

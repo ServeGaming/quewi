@@ -53,6 +53,8 @@
 #include "ui/MixView.h"
 #include "ui/MatrixView.h"
 #include "collab/CollabGuest.h"
+#include "collab/WorkspaceMirror.h"
+#include "core/EditHistory.h"
 #include "collab/CollabHost.h"
 #include "ui/CollabDialog.h"
 #include "ui/CollabPanel.h"
@@ -968,6 +970,7 @@ void MainWindow::buildMenus()
         light->setText(tr("&Lighting panel"));
         viewMenu->addAction(light);
     }
+    setupPeople(viewMenu);   // Edit History dock + the name chip (MainWindowPeople.cpp)
     viewMenu->addAction(tr("&Reset panel layout"), this,
                        &MainWindow::resetLayout);
     viewMenu->addSeparator();

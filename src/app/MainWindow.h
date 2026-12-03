@@ -42,7 +42,9 @@ namespace quewi::lighting { class LightingEngine; }
 namespace quewi::video { class VideoEngine; class VideoCue; }
 namespace quewi::midi  { class MidiEngine; class MidiInputEngine; }
 namespace quewi::collab { class CollabHost; class CollabGuest; class CollabDiscovery; }
-namespace quewi::ui   { class CollabDialog; class CollabPanel; }
+namespace quewi::ui   { class CollabDialog; class CollabPanel; class HistoryPanel; class NameChip; }
+namespace quewi::collab { class WorkspaceMirror; }
+namespace quewi::core { class EditHistory; }
 
 namespace quewi {
 
@@ -271,6 +273,19 @@ private:
     void importQLabWorkspace();
     // The import itself (no dialogs): summary text for the user, or an error.
     bool importQLabFrom(const QString &path, QString *summary, QString *error);
+    // Who's who (MainWindowPeople.cpp): name chip, Edit History, roles.
+    void setupPeople(QMenu *viewMenu);
+    void refreshNameChip();
+    void resetHistoryFeed(bool clear);
+    void selectCueById(const QUuid &cueId);
+    QString rolesLine() const;
+    void refreshRoles();
+    void wireRolesEditor(ui::CollabDialog *dlg);
+    ui::NameChip     *m_nameChip = nullptr;
+    core::EditHistory *m_history = nullptr;
+    ui::HistoryPanel *m_historyPanel = nullptr;
+    QDockWidget      *m_historyDock = nullptr;
+    std::unique_ptr<collab::WorkspaceMirror> m_historyMirror;   // history when not in a session
     // Collaboration (MainWindowCollab.cpp).
     void setupCollab(QMenu *toolsMenu);
     void ensureCollabHost();

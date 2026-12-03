@@ -13,6 +13,8 @@
 #include "core/CueListModel.h"
 #include "core/OutputRoles.h"
 #include "core/Workspace.h"
+#include "core/EditHistory.h"
+#include "core/OutputRoles.h"
 #include "cues/Cue.h"
 #include "ui/CollabDialog.h"
 #include "ui/CollabPanel.h"
@@ -24,6 +26,9 @@
 #include "video/VideoCue.h"
 
 #include <QAction>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QPushButton>
 #include <cstdio>
 #include <QSignalBlocker>
@@ -157,6 +162,9 @@ bool MainWindow::startHosting(quint16 port, const QString &code)
     }
     if (!code.isEmpty() && m_collabHost->code() != code) m_collabHost->setCode(code);
     m_collabStateTimer->start();
+    resetHistoryFeed(false);      // from now on the host's feed (attributed)
+    refreshNameChip();
+    refreshRoles();
     updateCollabState();
     m_collabPanel->clearHostState();
     m_collabPanel->setLeaveText(tr("Stop hosting"));
@@ -176,6 +184,14 @@ void MainWindow::ensureCollabHost()
     if (!m_collabHost) {
         m_collabHost = std::make_unique<collab::CollabHost>();
         connect(m_collabHost.get(), &collab::CollabHost::peopleChanged, this, &MainWindow::refreshCollabPeople);
+        connect(m_collabHost.get(), &collab::CollabHost::peopleChanged, this, &MainWindow::refreshRoles);
+        connect(m_collabHost.get(), &collab::CollabHost::changesApplied, this,
+                [this](const QJsonArray &ops, const QUuid &byId, const QString &byName) {
+            if (m_history && m_workspace) m_history->addOps(ops, m_workspace.get(), byId, byName);
+        });
+        connect(m_collabHost.get(), &collab::CollabHost::notice, this, [this](const QString &t) {
+            statusBar()->showMessage(t, 6000);
+        });
         connect(m_collabHost.get(), &collab::CollabHost::guestJoined, this, [this](const QString &n) {
             statusBar()->showMessage(tr("%1 joined the show").arg(n), 4000);
         });
@@ -247,6 +263,7 @@ void MainWindow::showHostDialog()
     auto *dlg = new ui::CollabDialog(ui::CollabDialog::Mode::Host, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     m_collabDialog = dlg;
+    wireRolesEditor(dlg);
     dlg->setAllowEdit(m_collabAllowEdit);
     dlg->setAllowGo(m_collabAllowGo);
     auto refresh = [this, dlg] {
@@ -308,8 +325,15 @@ void MainWindow::updateCollabState()
 void MainWindow::refreshCollabPeople()
 {
     auto label = [this](const QUuid &id) { return collabCueLabel(id); };
-    if (collabHosting()) m_collabPanel->setPeople(m_collabHost->people(), label);
-    else if (m_collabGuest) m_collabPanel->setPeople(m_collabGuest->people(), label);
+    // The panel colours people by id: use the computer's id (as the name
+    // chip and Edit History do), so one person is one colour everywhere.
+    auto byMachine = [](QVector<collab::Person> people) {
+        for (auto &p : people)
+            if (!p.machineId.isNull()) p.id = p.machineId;
+        return people;
+    };
+    if (collabHosting()) m_collabPanel->setPeople(byMachine(m_collabHost->people()), label);
+    else if (m_collabGuest) m_collabPanel->setPeople(byMachine(m_collabGuest->people()), label);
 }
 
 // The host opened / closed / made a new show: the guests follow.
@@ -319,6 +343,12 @@ void MainWindow::collabWorkspaceSwapped()
         m_collabHost->setWorkspace(m_workspace.get());
         updateCollabState();
     }
+    // A new show: its own history, and its own "who plays what".
+    resetHistoryFeed(true);
+    if (m_workspace && m_workspace->outputRoles())
+        connect(m_workspace->outputRoles(), &core::OutputRoles::changed, this, &MainWindow::refreshRoles,
+                Qt::UniqueConnection);
+    refreshRoles();
 }
 
 // ── Joining ─────────────────────────────────────────────────────────────────
@@ -372,6 +402,10 @@ void MainWindow::joinSession(const QHostAddress &address, quint16 port,
     if (collabHosting()) return;
     if (!m_collabGuest) {
         m_collabGuest = std::make_unique<collab::CollabGuest>();
+        connect(m_collabGuest.get(), &collab::CollabGuest::changesReceived, this,
+                [this](const QJsonArray &ops, const QUuid &byId, const QString &byName) {
+            if (m_history && m_workspace) m_history->addOps(ops, m_workspace.get(), byId, byName);
+        });
         connect(m_collabGuest.get(), &collab::CollabGuest::snapshotReady, this, &MainWindow::onGuestSnapshot);
         connect(m_collabGuest.get(), &collab::CollabGuest::refused, this, [this](const QString &why) {
             if (m_collabDialog) {
@@ -477,6 +511,12 @@ void MainWindow::onGuestSnapshot()
     refreshCollabPeople();
     applyCollabReadOnly();
     updateTitle();
+    resetHistoryFeed(first);      // joined: everyone's edits, attributed
+    if (m_workspace->outputRoles())
+        connect(m_workspace->outputRoles(), &core::OutputRoles::changed, this, &MainWindow::refreshRoles,
+                Qt::UniqueConnection);
+    refreshNameChip();
+    refreshRoles();
     if (first && m_collabDialog) m_collabDialog->accept();
     statusBar()->showMessage(first ? tr("Joined %1").arg(m_collabGuest->hostName())
                                    : tr("Back in step with the host"), 4000);
@@ -512,6 +552,8 @@ void MainWindow::onGuestLeft(const QString &why)
     // What's on screen is now a copy, not the host's show: keep it, but make
     // closing it ask.
     if (m_workspace) m_workspace->markModified();
+    resetHistoryFeed(false);
+    refreshNameChip();
     updateTitle();
     if (m_collabDialog) {
         m_collabDialog->setBusy(false);
@@ -545,6 +587,8 @@ void MainWindow::leaveCollab()
         m_actLeave->setEnabled(false);
         m_actLeave->setText(tr("&Leave the session"));
         statusBar()->showMessage(tr("Stopped hosting"), 3000);
+        resetHistoryFeed(false);
+        refreshNameChip();
         return;
     }
     if (collabGuestJoined()) m_collabGuest->leave();   // → left("") → onGuestLeft
@@ -668,6 +712,29 @@ void MainWindow::registerTestHooks()
             || !std::holds_alternative<qint32>(m.args[1].value)) return;
         const int w = std::get<qint32>(m.args[0].value), h = std::get<qint32>(m.args[1].value);
         QMetaObject::invokeMethod(this, [this, w, h] { resize(w, h); }, Qt::QueuedConnection);
+    });
+    // Replies /quewi/test/reply/history s JSON: the last 50 history entries
+    // [{who, text}] and this computer's name ("me").
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/history"), [this](const osc::Message &) {
+        osc::Destination to;
+        to.host = m_oscEngine->lastSenderHost();
+        to.port = m_oscEngine->lastSenderPort();
+        to.transport = osc::Destination::Udp;
+        QMetaObject::invokeMethod(this, [this, to] {
+            QJsonArray arr;
+            if (m_history) {
+                const auto &es = m_history->entries();
+                for (qsizetype i = std::max<qsizetype>(0, es.size() - 50); i < es.size(); ++i)
+                    arr.append(QJsonObject{ { QStringLiteral("who"), es[i].whoName },
+                                            { QStringLiteral("text"), es[i].text } });
+            }
+            const QJsonObject o{ { QStringLiteral("me"), collab::Identity::myName() },
+                                 { QStringLiteral("entries"), arr } };
+            osc::Message r;
+            r.address = QStringLiteral("/quewi/test/reply/history");
+            r.args = { osc::Argument::s(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))) };
+            m_oscEngine->sendReply(to, r);
+        }, Qt::QueuedConnection);
     });
     m_oscEngine->subscribe(QStringLiteral("/quewi/test/grab"), [this](const osc::Message &m) {
         if (m.args.empty() || !std::holds_alternative<QString>(m.args[0].value)) return;

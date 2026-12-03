@@ -6,6 +6,7 @@ set(QUEWI_APP_SOURCES
     MainWindowMatrix.cpp
     MainWindowCollab.cpp
     MainWindowQLab.cpp
+    MainWindowPeople.cpp
     MainWindowTour.cpp
     License.cpp
     License.h
