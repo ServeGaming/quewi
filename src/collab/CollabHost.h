@@ -1,0 +1,107 @@
+#pragma once
+
+#include "collab/CollabTypes.h"
+
+#include <QHash>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QStringList>
+#include <QUuid>
+#include <QVector>
+
+class QTcpServer;
+class QTcpSocket;
+class QTimer;
+class QUdpSocket;
+
+namespace quewi::core { class Workspace; }
+
+namespace quewi::collab {
+
+class WorkspaceMirror;
+
+// Hosting: accepts guests, keeps them in step with the workspace, applies
+// their edits through the host's undo stack. See docs/dev/collaboration.md.
+class CollabHost : public QObject {
+    Q_OBJECT
+public:
+    explicit CollabHost(QObject *parent = nullptr);
+    ~CollabHost() override;
+
+    // Start listening (port 0 = Protocol::kDefaultPort, then the next 20 up)
+    // and beaconing. Makes a new 6-digit join code. False + error() if no port.
+    bool start(core::Workspace *ws, const QString &hostName, quint16 port = 0);
+    void stop();                      // says bye to everyone, closes
+    bool isRunning() const;
+    quint16 port() const;
+    QString code() const { return m_code; }
+    void setCode(const QString &sixDigits);   // tests / --collab-host
+    QString error() const { return m_error; }
+    // The host's beacon can be turned off (tests run several hosts).
+    void setBeaconEnabled(bool on);
+
+    // The workspace was swapped (File → Open on the host): everyone resyncs.
+    void setWorkspace(core::Workspace *ws);
+
+    // Fed by MainWindow; sent to guests when it changes (at most every 100 ms).
+    void setState(const HostState &s);
+    HostState state() const { return m_state; }
+
+    // The host's own selection, for presence.
+    void setHostCue(const QUuid &cue);
+    QVector<Person> people() const;
+
+    void kick(const QUuid &guestId, const QString &why);
+
+signals:
+    void peopleChanged();
+    void guestJoined(const QString &name);
+    void guestLeft(const QString &name);
+    // A guest asked; MainWindow does it (checks allowGo itself is done here).
+    void goRequested(const QString &byName);
+    void panicRequested(const QString &byName);
+    void saveRequested(const QString &byName);
+    // A guest's edits were applied (for the status line).
+    void editedBy(const QString &name);
+    void logMessage(const QString &text);
+
+private:
+    struct Guest;
+    void onNewConnection();
+    void onReadyRead(Guest *g);
+    void onDisconnected(Guest *g);
+    void handle(Guest *g, const QJsonObject &msg);
+    void send(Guest *g, const QJsonObject &msg);
+    void broadcast(const QJsonObject &msg, Guest *except = nullptr);
+    void sendFile(Guest *g, const QString &path);
+    bool fileIsInShow(const QString &path) const;
+    void sendPeople();
+    void sendResync(Guest *g);
+    void onMirrorOps(const QJsonArray &ops);
+    void sendBeacon();
+    void flushState();
+
+    QPointer<core::Workspace> m_ws;
+    WorkspaceMirror *m_mirror = nullptr;
+    QTcpServer *m_server = nullptr;
+    QUdpSocket *m_beacon = nullptr;
+    QTimer *m_beaconTimer = nullptr;
+    QTimer *m_stateTimer = nullptr;
+    bool m_beaconOn = true;
+    QString m_hostName;
+    QString m_code;
+    QString m_error;
+    QUuid m_hostId;
+    QUuid m_hostCue;
+    HostState m_state;
+    HostState m_sentState;
+    bool m_stateSent = false;
+    QVector<Guest *> m_guests;
+    QHash<QString, QPair<int, qint64>> m_badCodes;   // address → (count, first ms)
+    QString m_lastEditor;                            // name on the batch being applied
+};
+
+} // namespace quewi::collab

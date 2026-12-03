@@ -1,0 +1,127 @@
+#pragma once
+
+#include "collab/CollabHost.h"   // Person, HostState
+#include "collab/CollabProtocol.h"
+
+#include <QHash>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QVector>
+
+#include <memory>
+
+class QTcpSocket;
+class QUdpSocket;
+class QTimer;
+class QFile;
+
+namespace quewi::core { class Workspace; }
+
+namespace quewi::collab {
+
+class WorkspaceMirror;
+
+// Finds hosts on the network by their beacons.
+class CollabDiscovery : public QObject {
+    Q_OBJECT
+public:
+    using Host = DiscoveredHost;
+    explicit CollabDiscovery(QObject *parent = nullptr);
+    ~CollabDiscovery() override;
+    bool start(quint16 beaconPort = Protocol::kBeaconPort);   // false if the port can't be bound
+    void stop();
+    QVector<Host> hosts() const;           // fresh ones only, sorted by name
+signals:
+    void hostsChanged();
+private:
+    void onReadyRead();
+    void prune();
+    QUdpSocket *m_sock = nullptr;
+    QTimer *m_prune = nullptr;
+    QHash<QString, Host> m_hosts;          // "address:port" → host
+};
+
+// Joining: connects, gets the snapshot, keeps the mirror in step.
+//
+// Flow: connectTo() → snapshotReady() → caller takes the workspace with
+// takeWorkspace(), installs it, calls attach(ws). From then on local edits to
+// ws go to the host, host changes apply to ws. A resync emits snapshotReady()
+// again (same dance: take, install, attach).
+class CollabGuest : public QObject {
+    Q_OBJECT
+public:
+    explicit CollabGuest(QObject *parent = nullptr);
+    ~CollabGuest() override;
+
+    void connectTo(const QHostAddress &address, quint16 port,
+                   const QString &myName, const QString &code);
+    void leave();                       // bye + close; emits left("")
+    bool isJoined() const { return m_joined; }
+
+    std::unique_ptr<core::Workspace> takeWorkspace();
+    void attach(core::Workspace *ws);   // ws must outlive the attachment or be re-attached
+    core::Workspace *workspace() const { return m_ws; }
+
+    QString hostName() const { return m_hostName; }
+    HostState state() const { return m_state; }
+    QVector<Person> people() const { return m_people; }
+    QUuid myId() const { return m_myId; }
+
+    // Edits allowed right now (joined, host allows, host not locked).
+    bool canEdit() const;
+    bool canGo() const;
+
+    void setMyCue(const QUuid &cue);    // presence
+    void requestGo();
+    void requestPanic();
+    void requestSave();
+
+    // Files: where the cached copy of a host path lives (or would).
+    static QString cachePathFor(const QString &hostPath);
+    // Local path to use for a host path: the host path itself if that file
+    // exists here, else the cached copy if complete, else "" (and asks the
+    // host for it once). Install as AudioCue's path resolver.
+    QString resolve(const QString &hostPath);
+
+signals:
+    void snapshotReady();
+    void refused(const QString &why);
+    void left(const QString &why);      // "" = we left; else what happened
+    void stateChanged();
+    void peopleChanged();
+    void notice(const QString &text);
+    void fileArrived(const QString &hostPath, const QString &localPath);
+    // Our undo stack was cleared because someone else changed the cue order.
+    void undoReset();
+
+private:
+    void onConnected();
+    void onReadyRead();
+    void onDisconnected();
+    void handle(const QJsonObject &msg);
+    void handleChunk(const QJsonObject &header, const QByteArray &bytes);
+    void send(const QJsonObject &msg);
+    void loadSnapshot(const QJsonObject &snap);
+    void onMirrorOps(const QJsonArray &ops);
+
+    QTcpSocket *m_sock = nullptr;
+    Protocol::Decoder m_dec;
+    QString m_myName, m_code;
+    bool m_joined = false;
+    bool m_leaving = false;
+    QUuid m_myId;
+    QString m_hostName;
+    HostState m_state;
+    QVector<Person> m_people;
+    std::unique_ptr<core::Workspace> m_pendingWs;
+    QPointer<core::Workspace> m_ws;
+    WorkspaceMirror *m_mirror = nullptr;
+    QSet<QString> m_requested;                 // host paths asked for
+    QHash<QString, QFile *> m_incoming;        // host path → partial file
+};
+
+} // namespace quewi::collab
