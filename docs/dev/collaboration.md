@@ -223,3 +223,28 @@ any computer I want to be able to see in a view mode … toggled in view."
   "Edited by".
 - View menu: "Edit History" (the History dock, toggle) and "Show who edited
   each cue" (the column).
+
+## Part 2 as built (protocol + code map)
+
+- Messages added. Guest → host: `hello` gains `machineId`; `playing {cues:[ids]}`
+  and `cueEvent {cue, event:"finished"}` (only listened to from a machine that
+  holds a role). Host → guest: `welcome` gains `hostMachineId`; people entries
+  gain `machineId`; `ops` carries `by` (name) and `byId` (machine id of the
+  author); `run {cue, part:"all|picture|sound"}`; `transport {what:"panic|fadeAll|
+  pause|resume", seconds}`. `run` / `transport` exist only host → guest: a guest
+  that sends them is ignored. `cueRemove` ops also carry `number` and `name`
+  (for the history; appliers ignore them).
+- Code: `collab::Identity`, `collab::routeCue` / `roleForCue` (Roles.h),
+  `core::OutputRoles` (`Workspace::outputRoles()`), `core::EditHistory` +
+  `core::OpsDescriber` / `describeOps` (OpsText.h, in core so EditHistory can use
+  it), `CollabHost::route / sendRun / sendTransport / remotePlaying / machines`,
+  `GoEngine::setRouter / fireRemoteAction / applyTransport / noteRemoteFinished`.
+  The host's Panic / Fade All / Pause / Resume are forwarded from inside GoEngine
+  (`setTransportForwarder`), so every way of triggering them reaches the guests.
+- Known limits: mix (DCA) cues are role "control" but their console action runs
+  from MainWindow, so they are not routed; a machine that drops while playing a
+  cue for the host never reports it finished (an auto-follow after it waits); a
+  video cue split over two machines advances on whichever half ends first.
+- Tests: `test_collab_net` (identity, history feed, roles, absent machine, split
+  video, guests can't run), `test_collab_mirror` (outputs section, show file,
+  Identity), `test_edit_history`, `test_go_remote`, e2e roles block.

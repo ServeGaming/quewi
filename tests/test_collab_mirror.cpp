@@ -1,6 +1,7 @@
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QSet>
 #include <QFile>
 #include <QTest>
 #include <QColor>
@@ -13,10 +14,12 @@
 
 #include "audio/AudioCue.h"
 #include "collab/CollabTypes.h"
+#include "collab/Identity.h"
 #include "collab/WorkspaceJson.h"
 #include "collab/WorkspaceMirror.h"
 #include "core/CartGrid.h"
 #include "core/CueList.h"
+#include "core/OutputRoles.h"
 #include "core/PatchManager.h"
 #include "core/ScriptModel.h"
 #include "core/UndoCommands.h"
@@ -26,6 +29,7 @@
 #include "cues/MemoCue.h"
 #include "mix/MixCue.h"
 #include "mix/MixShow.h"
+#include "show/ShowFile.h"
 
 #include <functional>
 #include <memory>
@@ -115,6 +119,7 @@ void buildRich(Workspace &ws)
     mix::MixChannel ch; ch.strip = 1; ch.name = QStringLiteral("Elphaba"); ch.actor = QStringLiteral("Idina");
     ws.mixShow()->setChannel(ch);
     ws.mixShow()->setEnsemble(QStringLiteral("Chorus"), {3, 4});
+    ws.outputRoles()->setRole(QStringLiteral("video"), QUuid::createUuid(), QStringLiteral("Velvet Heron"));
     ws.markClean();
 }
 
@@ -195,6 +200,12 @@ class CollabMirrorTests : public QObject {
             auto fresh = std::make_unique<cues::FadeCue>();
             fresh->setId(L(w, 0)->cueAt(0)->id());
             w.undoStack()->push(new core::ReplaceCueCommand(L(w, 0), 0, std::move(fresh), QStringLiteral("Replace")));
+        });
+        add("output role assigned", [](Workspace &w) {
+            w.outputRoles()->setRole(QStringLiteral("sound"), QUuid::createUuid(), QStringLiteral("Brave Otter"));
+        });
+        add("output role cleared", [](Workspace &w) {
+            w.outputRoles()->setRole(QStringLiteral("video"), QUuid());
         });
         add("list add", [](Workspace &w) { w.addCueList(std::make_unique<CueList>(QStringLiteral("Second"))); });
         add("list add with cues", [](Workspace &w) {
@@ -720,6 +731,127 @@ private slots:
         QCOMPARE(seen, QStringLiteral("C:/host/only.wav"));
         QVERIFY(!cue.audioFile());   // resolver said "not here yet": nothing loaded
         audio::AudioCue::setPathResolver({});
+    }
+
+    // ── Part 2 ──────────────────────────────────────────────────────────
+
+    void cueRemoveCarriesNumberAndName()
+    {
+        Workspace a;
+        buildRich(a);
+        WorkspaceMirror m(&a);
+        auto *cue = L(a, 0)->cueAt(0);
+        const double number = cue->number();
+        const QString name = cue->name();
+        const auto ops = collect(m, [&] { a.undoStack()->push(new core::RemoveCueCommand(L(a, 0), 0)); });
+        QCOMPARE(ops.size(), 1);
+        const auto o = ops.at(0).toObject();
+        QCOMPARE(o.value("op").toString(), QStringLiteral("cueRemove"));
+        QCOMPARE(o.value("number").toDouble(), number);
+        QCOMPARE(o.value("name").toString(), name);
+        // Appliers don't mind the extra keys.
+        auto b = cloneOf(a);
+        QVERIFY(WorkspaceMirror(b.get()).applyOps(QJsonArray{ o }, false).ok);
+    }
+
+    void outputsAreASection()
+    {
+        QVERIFY(WJ::sectionNames().contains(QStringLiteral("outputs")));
+        Workspace a;
+        const QUuid m = QUuid::createUuid();
+        a.outputRoles()->setRole(QStringLiteral("sound"), m, QStringLiteral("Brave Otter"));
+        const auto data = WJ::section(a, QStringLiteral("outputs"));
+        QVERIFY(!data.isEmpty());
+        Workspace b;
+        QVERIFY(WJ::applySection(b, QStringLiteral("outputs"), data));
+        QCOMPARE(b.outputRoles()->machineFor(QStringLiteral("sound")), m);
+        QCOMPARE(b.outputRoles()->nameFor(m), QStringLiteral("Brave Otter"));
+        // Nothing assigned = an empty object (an old host's snapshot reads the same).
+        Workspace c;
+        QVERIFY(WJ::section(c, QStringLiteral("outputs")).isEmpty());
+        // Changing the roles marks the show unsaved.
+        QVERIFY(!c.isDirty());
+        c.outputRoles()->setRole(QStringLiteral("control"), QUuid::createUuid(), QStringLiteral("Zesty Fox"));
+        QVERIFY(c.isDirty());
+        // Roles sync both ways through the mirror, as a section op.
+        Workspace host;
+        auto guest = cloneOf(host);
+        WorkspaceMirror hm(&host);
+        const auto ops = collect(hm, [&] { host.outputRoles()->setRole(QStringLiteral("video"), m, QStringLiteral("Jolly Newt")); });
+        QCOMPARE(ops.size(), 1);
+        QCOMPARE(ops.at(0).toObject().value("name").toString(), QStringLiteral("outputs"));
+        QVERIFY(WorkspaceMirror(guest.get()).applyOps(ops, false).ok);
+        QCOMPARE(guest->outputRoles()->machineFor(QStringLiteral("video")), m);
+        QCOMPARE(J(host), J(*guest));
+    }
+
+    void outputsSurviveTheShowFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QUuid m = QUuid::createUuid();
+        {
+            Workspace a;
+            buildRich(a);
+            a.outputRoles()->setRole(QStringLiteral("sound"), m, QStringLiteral("Brave Otter"));
+            QVERIFY(show::ShowFile::save(dir.filePath("with.quewi"), a));
+            Workspace b;
+            QVERIFY(show::ShowFile::load(dir.filePath("with.quewi"), b));
+            QCOMPARE(b.outputRoles()->machineFor(QStringLiteral("sound")), m);
+            QCOMPARE(b.outputRoles()->nameFor(m), QStringLiteral("Brave Otter"));
+            QCOMPARE(b.outputRoles()->machineFor(QStringLiteral("video")), a.outputRoles()->machineFor(QStringLiteral("video")));
+        }
+        {
+            // A show saved with no assignments (and so, like an old file, with
+            // no outputs_json at all) loads fine with none.
+            Workspace a;
+            a.addCueList(std::make_unique<CueList>(QStringLiteral("Main")));
+            QVERIFY(show::ShowFile::save(dir.filePath("without.quewi"), a));
+            Workspace b;
+            QVERIFY(show::ShowFile::load(dir.filePath("without.quewi"), b));
+            QVERIFY(b.outputRoles()->isEmpty());
+        }
+    }
+
+    void identityIsStoredOnceAndNeverTouchesRealSettings()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString ini = dir.filePath("id.ini");
+        collab::Identity::setStorePath(ini);
+        const QUuid id = collab::Identity::machineId();
+        QVERIFY(!id.isNull());
+        QCOMPARE(collab::Identity::machineId(), id);               // fixed after the first call
+        const QString name = collab::Identity::myName();
+        QVERIFY(name.contains(QLatin1Char(' ')));
+        QCOMPARE(collab::Identity::myName(), name);
+        QVERIFY(QFile::exists(ini));                               // it went here
+        collab::Identity::setMyName(QStringLiteral("  Stage Left  "));
+        QCOMPARE(collab::Identity::myName(), QStringLiteral("Stage Left"));
+        collab::Identity::setMyName(QStringLiteral("   "));        // ignored
+        QCOMPARE(collab::Identity::myName(), QStringLiteral("Stage Left"));
+        collab::Identity::setStorePath({});
+    }
+
+    void generatedNames()
+    {
+        const auto &adj = collab::Identity::adjectives();
+        const auto &ani = collab::Identity::animals();
+        QVERIFY(adj.size() >= 50);
+        QVERIFY(ani.size() >= 50);
+        QCOMPARE(QSet<QString>(adj.cbegin(), adj.cend()).size(), int(adj.size()));   // no repeats
+        QCOMPARE(QSet<QString>(ani.cbegin(), ani.cend()).size(), int(ani.size()));
+        for (const auto &w : adj + ani) QVERIFY2(w.size() > 2 && w.at(0).isUpper(), qPrintable(w));
+        QCOMPARE(collab::Identity::generateName(7), collab::Identity::generateName(7));
+        QSet<QString> seen;
+        for (quint32 i = 0; i < 200; ++i) {
+            const QString n = collab::Identity::generateName(i * 2654435761u);
+            const auto parts = n.split(QLatin1Char(' '));
+            QCOMPARE(parts.size(), 2);
+            QVERIFY(adj.contains(parts[0]) && ani.contains(parts[1]));
+            seen.insert(n);
+        }
+        QVERIFY(seen.size() > 100);                                // plenty of variety
     }
 };
 

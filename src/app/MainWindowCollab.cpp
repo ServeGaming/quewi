@@ -8,8 +8,10 @@
 #include "audio/AudioCue.h"
 #include "collab/CollabGuest.h"
 #include "collab/CollabHost.h"
+#include "collab/Identity.h"
 #include "core/CueList.h"
 #include "core/CueListModel.h"
+#include "core/OutputRoles.h"
 #include "core/Workspace.h"
 #include "cues/Cue.h"
 #include "ui/CollabDialog.h"
@@ -27,6 +29,8 @@
 #include <QSignalBlocker>
 #include <QMetaObject>
 #include <QPixmap>
+#include <QPointer>
+#include <QVariant>
 #include <QDockWidget>
 #include <QFileInfo>
 #include <QHostInfo>
@@ -136,6 +140,8 @@ bool MainWindow::startHosting(quint16 port, const QString &code)
         return false;
     }
     ensureCollabHost();
+    // This computer's funny name and machine id (shared outputs, edit history).
+    m_collabHost->setIdentity(collab::Identity::machineId(), collab::Identity::myName());
     if (!code.isEmpty()) m_collabHost->setCode(code);
     // Test hook: start with "Guests can GO" on.
     if (qEnvironmentVariableIsSet("QUEWI_COLLAB_ALLOW_GO")) m_collabAllowGo = true;
@@ -178,6 +184,38 @@ void MainWindow::ensureCollabHost()
         });
         connect(m_collabHost.get(), &collab::CollabHost::editedBy, this, [this](const QString &n) {
             statusBar()->showMessage(tr("Edited by %1").arg(n), 2000);
+        });
+        // Shared outputs (docs/dev/collaboration.md, Part 2). The router and the
+        // transport forwarder can stay installed: with nothing hosted or no roles
+        // assigned the host answers "run it here".
+        if (m_goEngine) {
+            QPointer<collab::CollabHost> host(m_collabHost.get());
+            m_goEngine->setRouter(
+                [host](const cues::Cue *c) {
+                    return host ? host->route(c) : QList<collab::RouteDest>();
+                },
+                [host](const QUuid &machine, const cues::Cue *c, collab::RunPart part) {
+                    return host && c && host->sendRun(machine, c->id(), part);
+                });
+            m_goEngine->setTransportForwarder([host](const QString &what, double seconds) {
+                if (host) host->sendTransport(what, seconds);
+            });
+        }
+        // A machine playing for us ended a cue by itself: auto-follow carries on here.
+        connect(m_collabHost.get(), &collab::CollabHost::remoteCueFinished, this,
+                [this](const QUuid &cue, const QUuid &) {
+            if (m_goEngine) m_goEngine->noteRemoteFinished(cue);
+        });
+        // What the other machines are playing shows on the cue list and goes to every guest.
+        connect(m_collabHost.get(), &collab::CollabHost::remotePlayingChanged, this, [this] {
+            m_hostPlaying = collabHosting() ? m_collabHost->remotePlaying() : QSet<QUuid>();
+            const QSet<QUuid> shown = m_runningCueIds | m_hostPlaying;
+            if (m_model) m_model->setRunningCueIds(shown);
+            for (auto &m : m_detachedModels) if (m) m->setRunningCueIds(shown);
+            updateCollabState();
+        });
+        connect(m_collabHost.get(), &collab::CollabHost::notice, this, [this](const QString &t) {
+            statusBar()->showMessage(t, 8000);
         });
         // A guest's GO is this computer's GO: same cue, same engine. It skips
         // the safe key (that's a guard on this keyboard, not on the guest).
@@ -256,7 +294,8 @@ void MainWindow::updateCollabState()
     if (!collabHosting()) return;
     collab::HostState s;
     if (auto *cue = m_cueListView ? m_cueListView->nextCue() : nullptr) s.standby = cue->id();
-    s.playing = QList<QUuid>(m_runningCueIds.cbegin(), m_runningCueIds.cend());
+    const QSet<QUuid> playingNow = m_runningCueIds | m_collabHost->remotePlaying();
+    s.playing = QList<QUuid>(playingNow.cbegin(), playingNow.cend());
     std::sort(s.playing.begin(), s.playing.end());
     s.locked = m_showMode;
     s.allowEdit = m_collabAllowEdit;
@@ -293,8 +332,7 @@ void MainWindow::showJoinDialog()
     auto *dlg = new ui::CollabDialog(ui::CollabDialog::Mode::Join, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     m_collabDialog = dlg;
-    QSettings s(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
-    dlg->setMyName(s.value(QStringLiteral("collab/myName"), computerName()).toString());
+    dlg->setMyName(collab::Identity::myName());
 
     if (!m_collabDiscovery) m_collabDiscovery = std::make_unique<collab::CollabDiscovery>();
     if (!m_collabDiscovery->start())
@@ -307,8 +345,7 @@ void MainWindow::showJoinDialog()
     });
     connect(dlg, &ui::CollabDialog::joinRequested, this,
             [this, dlg](const QString &address, quint16 port, const QString &name, const QString &code) {
-        QSettings st(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
-        st.setValue(QStringLiteral("collab/myName"), name);
+        collab::Identity::setMyName(name);
         // Joining replaces the open show with the host's.
         if (!maybeSaveChanges()) return;
         QHostAddress addr(address);
@@ -356,6 +393,36 @@ void MainWindow::joinSession(const QHostAddress &address, quint16 port,
             updateTitle();
         });
         connect(m_collabGuest.get(), &collab::CollabGuest::peopleChanged, this, &MainWindow::refreshCollabPeople);
+        // Shared outputs: the host asks this computer to play (part of) a cue.
+        // This is the one exception to "a guest's copy never fires", so it goes
+        // straight to the engine, past collabBlocksLocalFire().
+        connect(m_collabGuest.get(), &collab::CollabGuest::runRequested, this,
+                [this](const QUuid &cue, collab::RunPart part) {
+            if (m_goEngine && !m_goEngine->fireRemoteAction(cue, part))
+                statusBar()->showMessage(tr("The host asked for a cue this copy doesn't have."), 4000);
+        });
+        connect(m_collabGuest.get(), &collab::CollabGuest::transportRequested, this,
+                [this](const QString &what, double seconds) {
+            if (m_goEngine) m_goEngine->applyTransport(what, seconds);
+        });
+        if (m_goEngine)
+            connect(m_goEngine.get(), &GoEngine::remoteCueFinished, this, [this](const QUuid &cue) {
+                if (collabGuestJoined()) m_collabGuest->reportFinished(cue);
+            });
+        // Tell the host what this computer is playing for it (only on change).
+        auto *playTimer = new QTimer(this);
+        playTimer->setObjectName(QStringLiteral("collabRolePlayTimer"));
+        playTimer->setInterval(150);
+        connect(playTimer, &QTimer::timeout, this, [this, playTimer] {
+            if (!collabGuestJoined() || !m_goEngine) return;
+            const auto ids = m_goEngine->remotePlayingIds();
+            QVariantList cur;
+            for (const auto &id : ids) cur << id.toString();
+            if (playTimer->property("last").toList() == cur) return;
+            playTimer->setProperty("last", cur);
+            m_collabGuest->reportPlaying(ids);
+        });
+        playTimer->start();
         connect(m_collabGuest.get(), &collab::CollabGuest::notice, this, [this](const QString &t) {
             statusBar()->showMessage(t, 6000);
         });
@@ -383,6 +450,8 @@ void MainWindow::onGuestSnapshot()
 {
     auto ws = m_collabGuest->takeWorkspace();
     if (!ws) return;
+    // A fresh session with the host: it knows nothing of what we were playing for it.
+    if (auto *t = findChild<QTimer *>(QStringLiteral("collabRolePlayTimer"))) t->setProperty("last", QVariant());
     const bool first = !m_collabPanel->property("guest").toBool();   // not a resync
     // Host paths stay in the cues; this maps them to a file here (the same
     // path if it exists on this computer, else the copy fetched from the host).
@@ -466,6 +535,11 @@ void MainWindow::leaveCollab()
     if (collabHosting()) {
         m_collabHost->stop();
         m_collabStateTimer->stop();
+        if (!m_hostPlaying.isEmpty()) {
+            m_hostPlaying.clear();
+            if (m_model) m_model->setRunningCueIds(m_runningCueIds);
+            for (auto &m : m_detachedModels) if (m) m->setRunningCueIds(m_runningCueIds);
+        }
         m_collabDock->hide();
         m_actJoin->setEnabled(true);
         m_actLeave->setEnabled(false);
@@ -491,6 +565,24 @@ void MainWindow::registerTestHooks()
             if (m_actShowMode) { QSignalBlocker b(m_actShowMode); m_actShowMode->setChecked(on); }
             applyShowMode();
             updateCollabState();
+        }, Qt::QueuedConnection);
+    });
+    // [s role, s machineName] assigns a role ("sound" / "video" / "control") to
+    // the connected machine (or the host) with that name; a name of "-" clears it.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/setRole"), [this](const osc::Message &m) {
+        if (m.args.size() < 2 || !std::holds_alternative<QString>(m.args[0].value)
+            || !std::holds_alternative<QString>(m.args[1].value)) return;
+        const QString role = std::get<QString>(m.args[0].value);
+        const QString who = std::get<QString>(m.args[1].value);
+        QMetaObject::invokeMethod(this, [this, role, who] {
+            if (!collabHosting() || !m_workspace || !m_workspace->outputRoles()) return;
+            if (who == QLatin1String("-")) {
+                m_workspace->outputRoles()->setRole(role, QUuid());
+                return;
+            }
+            const QUuid id = m_collabHost->connectedMachineByName(who);
+            if (!id.isNull()) m_workspace->outputRoles()->setRole(role, id, who);
+            else fprintf(stderr, "SETROLE: nobody called %s is here\n", qPrintable(who));
         }, Qt::QueuedConnection);
     });
     m_oscEngine->subscribe(QStringLiteral("/quewi/test/importQLab"), [this](const osc::Message &m) {

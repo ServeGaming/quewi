@@ -16,6 +16,7 @@ struct Person {
     QString name;
     QUuid   cue;         // the cue they have selected, null = none
     bool    host = false;
+    QUuid   machineId;   // that computer's persistent Identity id (null = unknown)
 };
 
 // What the guests see of the host's show, besides the workspace itself.

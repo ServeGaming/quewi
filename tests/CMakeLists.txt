@@ -55,6 +55,16 @@ target_compile_definitions(test_qlab_import PRIVATE QLAB_FIXTURE_DIR="${CMAKE_CU
 quewi_add_test(collab_mirror Qt6::Test Qt6::Network quewi_collab)
 # Collaboration over TCP/UDP on 127.0.0.1: host + guests, edits, files, safety.
 quewi_add_test(collab_net Qt6::Test Qt6::Network quewi_collab)
+# The edit history: collaboration ops in, one sentence per change out; the cap,
+# last editor per cue.
+quewi_add_test(edit_history Qt6::Test quewi_core)
+# GoEngine's shared-outputs hooks: the router, remote-action mode, transport
+# forwarding. Same GoEngine trick.
+quewi_add_test(go_remote Qt6::Test Qt6::Widgets Qt6::Multimedia quewi_ui)
+target_sources(test_go_remote PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/app/GoEngine.cpp
+)
+target_include_directories(test_go_remote PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 quewi_add_test(mix_persistence Qt6::Test Qt6::Sql quewi_mix quewi_show)
 # Crash-journal locks: a running instance's journal is never recovered or
 # deleted by another; a crashed one's is.

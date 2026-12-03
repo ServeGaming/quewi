@@ -62,7 +62,11 @@ GoEngine::GoEngine(QObject *parent) : QObject(parent)
     connect(this, &GoEngine::cueFinished, this, &GoEngine::onCueFinishedFollow);
     m_triggersArmed = QSettings().value(QStringLiteral("triggers/armed"), true).toBool();
 }
-GoEngine::~GoEngine() { cancelAll(0.0); }
+GoEngine::~GoEngine()
+{
+    m_transportFwd = nullptr;   // no forwarding from a dying engine
+    cancelAll(0.0);
+}
 
 void GoEngine::onTrajectoryTick()
 {
@@ -442,8 +446,33 @@ void GoEngine::doFire(cues::Cue *cue, const AudioRoute &route)
 
     auto status = [&](const QString &m) { emit statusMessage(m); };
 
+    // Shared outputs: on the host, a router may send this cue's action to
+    // another computer (the pre-wait is already over; follow / continue below
+    // still happen here). On a guest running the host's cue, `part` says which
+    // half (picture / soundtrack) to run.
+    collab::RunPart part = collab::RunPart::All;
+    bool routedAway = false;
+    if (m_remoteAction) {
+        part = m_remotePart;
+    } else if (m_router) {
+        const auto dests = m_router(cue);
+        if (!dests.isEmpty()) {
+            bool here = false;
+            for (const auto &d : dests) {
+                if (d.machine.isNull()) { here = true; part = d.part; continue; }
+                if (!m_remoteRunner || !m_remoteRunner(d.machine, cue, d.part)) {
+                    here = true;           // unreachable: play it here after all
+                    part = collab::RunPart::All;
+                }
+            }
+            routedAway = !here;
+        }
+    }
+
     // Dispatch by type. As more cue types come online they hook in here.
-    if (auto *oscCue = qobject_cast<osc::OscCue *>(cue)) {
+    if (routedAway) {
+        // Another computer runs it (see above).
+    } else if (auto *oscCue = qobject_cast<osc::OscCue *>(cue)) {
         if (m_osc) {
             const auto dv = oscCue->destination();
             osc::Destination dest{
@@ -482,7 +511,9 @@ void GoEngine::doFire(cues::Cue *cue, const AudioRoute &route)
                 .arg(target->universe()).arg(lfadeCue->durationSeconds()));
         }
     } else if (auto *visualCue = qobject_cast<video::VisualCue *>(cue)) {
-        if (m_video) {
+        const bool doPicture = part != collab::RunPart::Sound;
+        const bool doSound   = part != collab::RunPart::Picture;
+        if (m_video && doPicture) {
             const auto p = video::voiceParamsFor(*visualCue);
             // Store the live voice id on the cue so the Inspector scrubber
             // can resolve cue -> VideoVoiceId -> VideoLayer to seek/pause.
@@ -493,9 +524,9 @@ void GoEngine::doFire(cues::Cue *cue, const AudioRoute &route)
         }
         // The soundtrack, through the audio engine like any audio cue (the
         // video player itself is muted).
-        if (auto *vc = qobject_cast<video::VideoCue *>(cue); vc && vc->soundEnabled())
-            fireSound(vc->sound(), route, cue);
-        else if (vc && m_video && vc->currentVoiceId() != 0 && !vc->sound()->lightTriggers().empty())
+        if (auto *vc = qobject_cast<video::VideoCue *>(cue); vc && vc->soundEnabled()) {
+            if (doSound) fireSound(vc->sound(), route, cue);
+        } else if (vc && doPicture && m_video && vc->currentVoiceId() != 0 && !vc->sound()->lightTriggers().empty())
             // Silent video: its triggers follow the picture's clock instead.
             startTriggers(vc->sound(), cue, 0, vc->currentVoiceId());
     } else if (auto *fadeCue = qobject_cast<cues::FadeCue *>(cue)) {
@@ -547,7 +578,8 @@ void GoEngine::doFire(cues::Cue *cue, const AudioRoute &route)
                 status(tr("Start (resume) → %1").arg(nameOf(vc)));
             } else {
                 status(tr("Start → %1").arg(nameOf(target)));
-                fire(target);
+                if (m_remoteAction) fireRemoteAction(target->id());   // once, nothing chained
+                else fire(target);
             }
         } else {
             status(tr("Start: target not found"));
@@ -740,6 +772,10 @@ void GoEngine::doFire(cues::Cue *cue, const AudioRoute &route)
             .arg(QString::number(cue->number(), 'f', 2), cue->name()));
     }
 
+    // A cue run on the host's behalf: nothing past its own action. The host
+    // owns cueFired, finishing, continue and follow.
+    if (m_remoteAction) return;
+
     emit cueFired(cue);
 
     // Schedule cueFinished emission. Audio + Video cues finish when
@@ -795,6 +831,79 @@ void GoEngine::doFire(cues::Cue *cue, const AudioRoute &route)
     }
 }
 
+// ── Shared outputs ─────────────────────────────────────────────────────
+
+void GoEngine::setRouter(Router router, RemoteRunner runner)
+{
+    m_router = std::move(router);
+    m_remoteRunner = std::move(runner);
+}
+
+bool GoEngine::fireRemoteAction(const QUuid &cueId, collab::RunPart part)
+{
+    auto *cue = findCue(cueId);
+    if (!cue) {
+        qWarning("GoEngine: the host asked to run a cue this copy doesn't have (%s)",
+                 qPrintable(cueId.toString()));
+        return false;
+    }
+    if (m_fireDepth >= kMaxFireDepth) return false;
+    const bool prevAction = m_remoteAction;
+    const auto prevPart = m_remotePart;
+    m_remoteAction = true;
+    m_remotePart = part;
+    m_remoteRun.insert(cueId);
+    ++m_fireDepth;
+    doFire(cue, {});
+    --m_fireDepth;
+    m_remoteAction = prevAction;
+    m_remotePart = prevPart;
+    return true;
+}
+
+QList<QUuid> GoEngine::remotePlayingIds()
+{
+    QList<QUuid> out;
+    const QSet<quint64> audio = activeAudioVoiceIds();
+    QSet<quint64> video;
+    if (m_video) for (const auto id : m_video->activeVoiceIds()) video.insert(id);
+    for (auto it = m_remoteRun.begin(); it != m_remoteRun.end();) {
+        auto *cue = findCue(*it);
+        bool alive = false;
+        if (cue) {
+            if (auto *ac = qobject_cast<audio::AudioCue *>(cue))
+                alive = (ac->currentVoiceId() != 0 && audio.contains(ac->currentVoiceId()))
+                        || m_soundWaiting.contains(ac);
+            else if (auto *vc = qobject_cast<video::VisualCue *>(cue)) {
+                alive = vc->currentVoiceId() != 0 && video.contains(vc->currentVoiceId());
+                if (auto *snd = video::VideoCue::audioOf(vc))
+                    alive = alive || (snd->currentVoiceId() != 0 && audio.contains(snd->currentVoiceId()))
+                            || m_soundWaiting.contains(snd);
+            }
+        }
+        if (alive) { out.append(*it); ++it; }
+        else it = m_remoteRun.erase(it);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+void GoEngine::applyTransport(const QString &what, double seconds)
+{
+    const bool prev = m_applyingTransport;
+    m_applyingTransport = true;
+    if (what == QLatin1String("panic"))        cancelAll(seconds > 0.0 ? seconds : 0.05);
+    else if (what == QLatin1String("fadeAll")) fadeAll(seconds > 0.0 ? seconds : 3.0);
+    else if (what == QLatin1String("pause"))   pauseAll();
+    else if (what == QLatin1String("resume"))  resumeAll();
+    m_applyingTransport = prev;
+}
+
+void GoEngine::noteRemoteFinished(const QUuid &cueId)
+{
+    if (auto *cue = findCue(cueId)) emit cueFinished(cue);
+}
+
 void GoEngine::scheduleContinue(cues::Cue *cue, double delaySeconds)
 {
     auto *next = nextCueAfter(cue);
@@ -835,6 +944,8 @@ void GoEngine::clearPauseState()
 
 void GoEngine::cancelAll(double fadeOutSeconds)
 {
+    if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("panic"), fadeOutSeconds);
+    m_remoteRun.clear();
     cancelScheduling();
     clearPauseState();
     if (m_audio)    m_audio->stopAll(fadeOutSeconds);
@@ -849,6 +960,7 @@ void GoEngine::cancelAll(double fadeOutSeconds)
 
 void GoEngine::fadeAll(double seconds)
 {
+    if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("fadeAll"), seconds);
     cancelScheduling();
     clearPauseState();
     if (m_audio)    m_audio->stopAll(seconds);
@@ -859,6 +971,7 @@ void GoEngine::fadeAll(double seconds)
 void GoEngine::pauseAll()
 {
     if (m_paused) return;
+    if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("pause"), 0.0);
     m_paused = true;
     if (m_audio) {
         for (const auto &av : m_audio->activeVoices()) {
@@ -889,6 +1002,7 @@ void GoEngine::pauseAll()
 void GoEngine::resumeAll()
 {
     if (!m_paused) return;
+    if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("resume"), 0.0);
     if (m_audio) for (const auto id : m_pausedAudio) m_audio->resume(id);
     if (m_video) for (const auto id : m_pausedVideo) m_video->resume(id);
     for (auto it = m_frozenTimers.constBegin(); it != m_frozenTimers.constEnd(); ++it)
@@ -941,6 +1055,7 @@ void GoEngine::onAudioVoiceFinishedNatural(quint64 voiceId)
         for (int i = 0; i < list->cueCount(); ++i)
             if (auto *ac = qobject_cast<audio::AudioCue *>(list->cueAt(i)))
                 if (ac->currentVoiceId() == voiceId) {
+                    if (m_remoteRun.remove(ac->id())) emit remoteCueFinished(ac->id());
                     tryFollow(ac);
                     noteChildFinished(ac);
                     return;
@@ -954,6 +1069,7 @@ void GoEngine::onVideoVoiceFinishedNatural(quint64 voiceId)
         for (int i = 0; i < list->cueCount(); ++i)
             if (auto *vc = qobject_cast<video::VisualCue *>(list->cueAt(i)))
                 if (vc->currentVoiceId() == voiceId) {
+                    if (m_remoteRun.remove(vc->id())) emit remoteCueFinished(vc->id());
                     tryFollow(vc);
                     noteChildFinished(vc);
                     return;

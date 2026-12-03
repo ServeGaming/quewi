@@ -1,6 +1,7 @@
 #pragma once
 
 #include "collab/CollabTypes.h"
+#include "collab/Roles.h"
 
 #include <QHash>
 #include <QHostAddress>
@@ -58,6 +59,33 @@ public:
 
     void kick(const QUuid &guestId, const QString &why);
 
+    // This computer's identity in the session (default: collab::Identity's
+    // machine id, and the host name given to start()). Tests set their own
+    // because every "computer" in a test process shares one Identity.
+    void setIdentity(const QUuid &machineId, const QString &name);
+    QUuid hostMachineId() const;
+    QString hostMachineName() const;
+
+    // ── Shared outputs (docs/dev/collaboration.md, Part 2) ──
+    // Where `cue`'s action should run, from the show's OutputRoles and who is
+    // connected (see collab::routeCue). Empty = here. A role assigned to a
+    // machine that isn't connected plays here and says so once (notice()).
+    QList<RouteDest> route(const cues::Cue *cue);
+    // Tell a connected machine to run a cue's action (or `part` of it).
+    // False if that machine isn't connected.
+    bool sendRun(const QUuid &machine, const QUuid &cue, RunPart part = RunPart::All);
+    // Panic / Fade All / Pause / Resume ("panic", "fadeAll", "pause",
+    // "resume") go to every connected machine that has a role.
+    // `seconds` is the fade time for "fadeAll" / the panic fade.
+    void sendTransport(const QString &what, double seconds = 0.0);
+    // The cues the other machines say they are playing (a union).
+    QSet<QUuid> remotePlaying() const;
+    // Who could be given a role: this computer, everyone connected, and
+    // machines named in the show's assignments that aren't here now.
+    struct Machine { QUuid id; QString name; bool connected = false; bool host = false; };
+    QVector<Machine> machines() const;
+    QUuid connectedMachineByName(const QString &name) const;   // null if nobody here has it
+
     // Pre-auth limits (tests shorten the timeout): a connection that hasn't
     // sent a valid hello within this long is closed. Default 5000.
     void setHelloTimeoutMs(int ms) { m_helloTimeoutMs = ms; }
@@ -76,6 +104,17 @@ signals:
     // A guest's edits were applied (for the status line).
     void editedBy(const QString &name);
     void logMessage(const QString &text);
+    // Every batch of changes the host broadcast: its own edits (author = the
+    // host's machine id and name) and each guest's batch (that guest's).
+    void changesApplied(const QJsonArray &ops, const QUuid &byId, const QString &byName);
+    // A machine finished a cue it ran for us (a natural end), so the host can
+    // carry on auto-following. Only machines that hold a role are listened to.
+    void remoteCueFinished(const QUuid &cue, const QUuid &machine);
+    // The union of what the other machines are playing changed.
+    void remotePlayingChanged();
+    // Something the host should say in its status line ("Sound is set to
+    // Brave Otter, who isn't here — playing here").
+    void notice(const QString &text);
 
 private:
     struct Guest;
@@ -119,6 +158,11 @@ private:
     void dropGuest(Guest *g, const QString &why = {});
     void sendBye(Guest *g, const QString &why);
     QString m_lastEditor;                            // name on the batch being applied
+    QUuid m_lastEditorId;                            // its machine id
+    QUuid m_hostMachineId;                           // empty until needed: Identity's
+    QString m_hostMachineName;
+    QSet<QString> m_noticedRoles;                    // roles already complained about
+    Guest *guestForMachine(const QUuid &machine) const;
     QSet<QString> m_servable;                        // files the host itself put in the show
     int m_helloTimeoutMs = 5000;
     QTimer *m_peopleTimer = nullptr;

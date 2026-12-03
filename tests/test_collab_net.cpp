@@ -25,11 +25,17 @@
 #include "collab/CollabGuest.h"
 #include "collab/CollabHost.h"
 #include "collab/CollabProtocol.h"
+#include "collab/Identity.h"
+#include "collab/Roles.h"
 #include "collab/WorkspaceJson.h"
 #include "core/CueList.h"
+#include "core/OutputRoles.h"
 #include "core/UndoCommands.h"
 #include "core/Workspace.h"
+#include "cues/FadeCue.h"
+#include "cues/GroupCue.h"
 #include "cues/MemoCue.h"
+#include "cues/TargetingCue.h"
 #include "video/VideoCue.h"
 
 #include <memory>
@@ -44,6 +50,7 @@ namespace P = collab::Protocol;
 namespace WJ = collab::WorkspaceJson;
 
 Q_DECLARE_METATYPE(QUuid)
+Q_DECLARE_METATYPE(quewi::collab::RunPart)
 
 namespace {
 
@@ -51,6 +58,16 @@ constexpr quint16 kTestPort = 54100;
 const QHostAddress kLocal = QHostAddress::LocalHost;
 
 QString S(const char *s) { return QString::fromLatin1(s); }
+
+// "Only there, the whole cue" (commas inside braces break QCOMPARE's macro args).
+collab::RouteDest dest(const QUuid &machine, collab::RunPart part)
+{
+    return collab::RouteDest{ machine, part };
+}
+QList<collab::RouteDest> only(const QUuid &machine, collab::RunPart part = collab::RunPart::All)
+{
+    return QList<collab::RouteDest>{ collab::RouteDest{ machine, part } };
+}
 
 std::unique_ptr<cues::Cue> memo(const QString &name, double number = 0)
 {
@@ -73,8 +90,11 @@ struct Rig {
     QStringList refusals;
     int undoResets = 0;
 
+    QUuid machine = QUuid::createUuid();      // every "computer" in this process has its own id
+
     Rig()
     {
+        g->setMachineId(machine);
         QObject::connect(g.get(), &CollabGuest::snapshotReady, g.get(), [this] {
             auto neu = g->takeWorkspace();
             g->attach(neu.get());        // the old mirror goes before the old workspace
@@ -139,6 +159,8 @@ struct Raw {
 class CollabNetTests : public QObject {
     Q_OBJECT
 
+    QTemporaryDir m_identityDir;
+    QUuid m_hostMachine = QUuid::createUuid();
     std::unique_ptr<Workspace> m_ws;
     std::unique_ptr<CollabHost> m_host;
     std::vector<std::unique_ptr<Rig>> m_rigs;
@@ -201,7 +223,11 @@ private slots:
     void initTestCase()
     {
         qRegisterMetaType<QUuid>();
+        qRegisterMetaType<quewi::collab::RunPart>();
         QStandardPaths::setTestModeEnabled(true);
+        // The user's real machine id / name must never be touched by tests.
+        QVERIFY(m_identityDir.isValid());
+        collab::Identity::setStorePath(m_identityDir.filePath(S("identity.ini")));
     }
 
     void cleanupTestCase()
@@ -225,6 +251,7 @@ private slots:
 
         m_host = std::make_unique<CollabHost>();
         m_host->setBeaconEnabled(false);
+        m_host->setIdentity(m_hostMachine, S("HostPC"));
         QVERIFY(m_host->start(m_ws.get(), S("HostPC"), kTestPort, kLocal));
         m_host->setCode(S("123456"));
     }
@@ -1079,6 +1106,250 @@ private slots:
         QCOMPARE(a->g->resolve(nope), QString());
         QTest::qWait(300);
         QCOMPARE(a->notices.size(), 1);
+    }
+
+    // ── Part 2: identity, history feed, shared outputs ─────────────────
+
+    void machineIdsTravel()
+    {
+        Rig *a = joined(S("Alice"));
+        Rig *b = joined(S("Bob"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_host->people().size(), 3, 3000);
+        QHash<QString, collab::Person> byName;
+        for (const auto &p : m_host->people()) byName.insert(p.name, p);
+        QCOMPARE(byName.value(S("HostPC")).machineId, m_hostMachine);
+        QCOMPARE(byName.value(S("Alice")).machineId, a->machine);
+        QCOMPARE(byName.value(S("Bob")).machineId, b->machine);
+        // ... and the guests see the same.
+        auto guestSeesIds = [&] {
+            QHash<QString, collab::Person> seen;
+            for (const auto &p : a->g->people()) seen.insert(p.name, p);
+            return seen.value(S("HostPC")).machineId == m_hostMachine
+                && seen.value(S("Bob")).machineId == b->machine;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(guestSeesIds(), 3000);
+        // A guest that sends no machineId (an older quewi) gets a unique one.
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code(), P::kVersion, S("Old")));
+        QVERIFY(raw.waitFor(S("welcome")));
+        auto oldHasId = [&] {
+            for (const auto &p : m_host->people())
+                if (p.name == S("Old")) return !p.machineId.isNull();
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(oldHasId(), 3000);
+    }
+
+    void historyFeedHasAuthors()
+    {
+        Rig *a = joined(S("Alice"));
+        Rig *b = joined(S("Bob"));
+        qRegisterMetaType<QJsonArray>();
+        QSignalSpy hostSpy(m_host.get(), &CollabHost::changesApplied);
+        QSignalSpy aSpy(a->g.get(), &CollabGuest::changesReceived);
+        QSignalSpy bSpy(b->g.get(), &CollabGuest::changesReceived);
+
+        // The host's own edit: authored by the host, reaches both guests.
+        editName(L(*m_ws)->cueAt(0), S("A by host"));
+        QTRY_VERIFY_WITH_TIMEOUT(hostSpy.count() >= 1, 3000);
+        QCOMPARE(hostSpy.last().at(1).toUuid(), m_hostMachine);
+        QCOMPARE(hostSpy.last().at(2).toString(), S("HostPC"));
+        QTRY_VERIFY_WITH_TIMEOUT(aSpy.count() >= 1 && bSpy.count() >= 1, 3000);
+        QCOMPARE(aSpy.last().at(1).toUuid(), m_hostMachine);
+        QCOMPARE(aSpy.last().at(2).toString(), S("HostPC"));
+
+        // Alice edits: the host and Bob hear who; Alice hears it once, from her own mirror.
+        hostSpy.clear(); aSpy.clear(); bSpy.clear();
+        L(*a->ws)->cueAt(1)->setField(S("name"), S("B by Alice"));
+        QTRY_VERIFY_WITH_TIMEOUT(hostSpy.count() >= 1 && bSpy.count() >= 1, 3000);
+        QCOMPARE(hostSpy.last().at(1).toUuid(), a->machine);
+        QCOMPARE(hostSpy.last().at(2).toString(), S("Alice"));
+        QCOMPARE(bSpy.last().at(1).toUuid(), a->machine);
+        QCOMPARE(bSpy.last().at(2).toString(), S("Alice"));
+        QTest::qWait(300);                         // the host's echo to Alice has arrived by now
+        int mine = 0;
+        for (const auto &args : aSpy) mine += args.at(1).toUuid() == a->machine;
+        QCOMPARE(mine, 1);                         // her own change, once, not twice
+        QCOMPARE(aSpy.count(), 1);
+    }
+
+    void rolesRouteSendAndReport()
+    {
+        Rig *a = joined(S("Alice"));
+        Rig *b = joined(S("Bob"));
+        auto *audio = addAudio(QString());
+        QTRY_VERIFY_WITH_TIMEOUT(a->ws && L(*a->ws)->cueCount() == 4 && L(*b->ws)->cueCount() == 4, 3000);
+        auto *roles = m_ws->outputRoles();
+
+        // Nothing assigned: the host plays it (today's behaviour).
+        QVERIFY(m_host->route(audio).isEmpty());
+
+        roles->setRole(S("sound"), a->machine, S("Alice"));
+        const auto r = m_host->route(audio);
+        QCOMPARE(r.size(), 1);
+        QCOMPARE(r[0].machine, a->machine);
+        // The assignment is a show section: the guests have it.
+        QTRY_COMPARE_WITH_TIMEOUT(b->ws->outputRoles()->machineFor(S("sound")), a->machine, 3000);
+        QCOMPARE(b->ws->outputRoles()->nameFor(a->machine), S("Alice"));
+        // Logic stays on the host.
+        QVERIFY(m_host->route(L(*m_ws)->cueAt(1)).isEmpty());     // a memo
+
+        // Run goes to Alice only; Bob has no role.
+        QSignalSpy runA(a->g.get(), &CollabGuest::runRequested);
+        QSignalSpy runB(b->g.get(), &CollabGuest::runRequested);
+        QVERIFY(m_host->sendRun(a->machine, audio->id(), collab::RunPart::Sound));
+        QTRY_COMPARE_WITH_TIMEOUT(runA.count(), 1, 3000);
+        QCOMPARE(runA[0].at(0).toUuid(), audio->id());
+        QCOMPARE(runA[0].at(1).value<collab::RunPart>(), collab::RunPart::Sound);
+        QVERIFY(!m_host->sendRun(QUuid::createUuid(), audio->id()));      // nobody by that id
+        QTest::qWait(200);
+        QCOMPARE(runB.count(), 0);
+
+        // Panic and friends reach machines that hold a role, nobody else.
+        QSignalSpy tA(a->g.get(), &CollabGuest::transportRequested);
+        QSignalSpy tB(b->g.get(), &CollabGuest::transportRequested);
+        m_host->sendTransport(S("fadeAll"), 2.5);
+        QTRY_COMPARE_WITH_TIMEOUT(tA.count(), 1, 3000);
+        QCOMPARE(tA[0].at(0).toString(), S("fadeAll"));
+        QCOMPARE(tA[0].at(1).toDouble(), 2.5);
+        QTest::qWait(200);
+        QCOMPARE(tB.count(), 0);
+
+        // What Alice says she is playing, and when something ends.
+        QSignalSpy playing(m_host.get(), &CollabHost::remotePlayingChanged);
+        QSignalSpy finished(m_host.get(), &CollabHost::remoteCueFinished);
+        a->g->reportPlaying({ audio->id() });
+        QTRY_COMPARE_WITH_TIMEOUT(playing.count(), 1, 3000);
+        QVERIFY(m_host->remotePlaying().contains(audio->id()));
+        // Bob holds no role: his reports are ignored.
+        b->g->reportPlaying({ idA });
+        b->g->reportFinished(audio->id());
+        QTest::qWait(300);
+        QVERIFY(m_host->remotePlaying() == QSet<QUuid>({ audio->id() }));
+        QCOMPARE(finished.count(), 0);
+        a->g->reportFinished(audio->id());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 3000);
+        QCOMPARE(finished[0].at(0).toUuid(), audio->id());
+        QCOMPARE(finished[0].at(1).toUuid(), a->machine);
+
+        // She leaves: what she was playing goes with her.
+        a->g->leave();
+        QTRY_VERIFY_WITH_TIMEOUT(m_host->remotePlaying().isEmpty(), 3000);
+    }
+
+    void rolesAbsentMachinePlaysHere()
+    {
+        auto *audio = addAudio(QString());
+        const QUuid ghost = QUuid::createUuid();
+        m_ws->outputRoles()->setRole(S("sound"), ghost, S("Brave Otter"));
+        QSignalSpy notice(m_host.get(), &CollabHost::notice);
+        QVERIFY(m_host->route(audio).isEmpty());                  // plays here
+        QCOMPARE(notice.count(), 1);                              // and says so
+        QVERIFY(notice[0].at(0).toString().contains(S("Brave Otter")));
+        QVERIFY(notice[0].at(0).toString().contains(S("Sound")));
+        QVERIFY(m_host->route(audio).isEmpty());
+        QCOMPARE(notice.count(), 1);                              // once per role
+        // The assigned machine is known (not connected) to the role menu.
+        bool listed = false;
+        for (const auto &m : m_host->machines()) listed = listed || (m.id == ghost && !m.connected);
+        QVERIFY(listed);
+        // Assigning to the host itself means "here" too.
+        m_ws->outputRoles()->setRole(S("sound"), m_hostMachine, S("HostPC"));
+        QVERIFY(m_host->route(audio).isEmpty());
+    }
+
+    void rolesSplitVideoAndTargets()
+    {
+        Rig *a = joined(S("Alice"));
+        Rig *b = joined(S("Bob"));
+        auto video = std::make_unique<video::VideoCue>();
+        auto *vid = video.get();
+        L(*m_ws)->insertCue(0, std::move(video));
+        auto *snd = addAudio(QString());
+        auto mk = [&](auto cue, const QUuid &target) {
+            auto *p = cue.get();
+            p->setField(S("targetId"), QVariant::fromValue(target));
+            L(*m_ws)->insertCue(0, std::move(cue));
+            return static_cast<cues::Cue *>(p);
+        };
+        auto *stopSnd = mk(std::make_unique<cues::StopCue>(), snd->id());
+        auto *stopVid = mk(std::make_unique<cues::StopCue>(), vid->id());
+        auto *fadeOpacity = mk(std::make_unique<cues::FadeCue>(), vid->id());
+        fadeOpacity->setField(S("parameter"), S("opacity"));
+        auto *fadeGain = mk(std::make_unique<cues::FadeCue>(), vid->id());
+        fadeGain->setField(S("parameter"), S("gainDb"));
+        auto group = std::make_unique<cues::GroupCue>();
+        auto *grp = group.get();
+        L(*m_ws)->insertCue(0, std::move(group));
+        auto *stopGroup = mk(std::make_unique<cues::StopCue>(), grp->id());
+        auto *roles = m_ws->outputRoles();
+
+        // Sound on Alice, picture on Bob: the video cue splits.
+        roles->setRole(S("sound"), a->machine, S("Alice"));
+        roles->setRole(S("video"), b->machine, S("Bob"));
+        auto r = m_host->route(vid);
+        QCOMPARE(r.size(), 2);
+        QVERIFY(r.contains(dest(b->machine, collab::RunPart::Picture)));
+        QVERIFY(r.contains(dest(a->machine, collab::RunPart::Sound)));
+        // A targeting cue goes where its target plays.
+        r = m_host->route(stopSnd);
+        QVERIFY(r == only(a->machine));
+        r = m_host->route(stopVid);                               // reaches both halves
+        QCOMPARE(r.size(), 2);
+        r = m_host->route(fadeOpacity);
+        QVERIFY(r == only(b->machine));
+        r = m_host->route(fadeGain);
+        QVERIFY(r == only(a->machine));
+        // Groups (and a Stop aimed at one) stay on the host.
+        QVERIFY(m_host->route(grp).isEmpty());
+        QVERIFY(m_host->route(stopGroup).isEmpty());
+
+        // Both roles on one machine: one entry, the whole cue.
+        roles->setRole(S("video"), a->machine, S("Alice"));
+        r = m_host->route(vid);
+        QVERIFY(r == only(a->machine));
+        // Picture here, sound there: the host keeps the picture.
+        roles->setRole(S("video"), QUuid());
+        r = m_host->route(vid);
+        QVERIFY(r.contains(dest(QUuid(), collab::RunPart::Picture)));
+        QVERIFY(r.contains(dest(a->machine, collab::RunPart::Sound)));
+    }
+
+    void guestsCannotRunOrTransport()
+    {
+        Rig *a = joined(S("Alice"));
+        auto *audio = addAudio(QString());
+        m_ws->outputRoles()->setRole(S("sound"), a->machine, S("Alice"));
+        QSignalSpy runA(a->g.get(), &CollabGuest::runRequested);
+        QSignalSpy tA(a->g.get(), &CollabGuest::transportRequested);
+        // A guest that tries to send run / transport: the host does nothing with them.
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code(), P::kVersion, S("Mallory")));
+        QVERIFY(raw.waitFor(S("welcome")));
+        raw.send({ { S("op"), S("run") }, { S("cue"), audio->id().toString() } });
+        raw.send({ { S("op"), S("transport") }, { S("what"), S("panic") } });
+        raw.send({ { S("op"), S("playing") }, { S("cues"), QJsonArray{ audio->id().toString() } } });
+        raw.send({ { S("op"), S("cueEvent") }, { S("cue"), audio->id().toString() }, { S("event"), S("finished") } });
+        QTest::qWait(400);
+        QCOMPARE(runA.count(), 0);
+        QCOMPARE(tA.count(), 0);
+        QVERIFY(m_host->remotePlaying().isEmpty());
+        QCOMPARE(m_host->people().size(), 3);                     // still connected, nothing happened
+    }
+
+    void outputsSnapshotOnJoin()
+    {
+        const QUuid someone = QUuid::createUuid();
+        m_ws->outputRoles()->setRole(S("video"), someone, S("Velvet Heron"));
+        Rig *a = joined(S("Alice"));
+        QCOMPARE(a->ws->outputRoles()->machineFor(S("video")), someone);
+        QCOMPARE(a->ws->outputRoles()->nameFor(someone), S("Velvet Heron"));
+        QVERIFY(sameAsHost(a));
+        // Clearing it reaches the guest too.
+        m_ws->outputRoles()->setRole(S("video"), QUuid());
+        QTRY_VERIFY_WITH_TIMEOUT(a->ws->outputRoles()->machineFor(S("video")).isNull(), 3000);
     }
 
     // ── abuse ───────────────────────────────────────────────────────────

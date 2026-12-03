@@ -10,6 +10,12 @@ add_library(quewi_core STATIC
     LightingDesk.h
     LightingDesk.cpp
     Features.h
+    OutputRoles.h
+    OutputRoles.cpp
+    EditHistory.h
+    EditHistory.cpp
+    OpsText.h
+    OpsText.cpp
     PatchManager.h
     PatchManager.cpp
     ScriptModel.h

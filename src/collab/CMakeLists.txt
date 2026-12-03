@@ -2,6 +2,10 @@
 add_library(quewi_collab STATIC
     CollabTypes.h
     CollabTypes.cpp
+    Identity.h
+    Identity.cpp
+    Roles.h
+    Roles.cpp
     WorkspaceJson.h
     WorkspaceJson.cpp
     WorkspaceMirror.h
