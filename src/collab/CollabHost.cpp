@@ -9,7 +9,9 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QRandomGenerator>
@@ -17,7 +19,15 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUdpSocket>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QPointer>
+#include <QSet>
+#include <QUuid>
+#include <QVector>
 
+#include <algorithm>
 #include <deque>
 
 namespace quewi::collab {
@@ -28,6 +38,13 @@ constexpr int kMaxGuests = 32;
 constexpr int kBadCodeLimit = 5;
 constexpr qint64 kBadCodeWindowMs = 60 * 1000;
 constexpr int kStateMinMs = 100;
+constexpr qint64 kPreAuthMaxFrame = 64 * 1024;     // until a guest has joined
+constexpr int kMaxPreAuthTotal = 8;                // unauthenticated connections, all addresses
+constexpr int kMaxPreAuthPerAddress = 3;
+constexpr int kMaxFileStreams = 4;                 // streamed at once per guest
+constexpr int kMaxFileQueue = 64;                  // asked for and not finished, per guest
+constexpr qint64 kResyncMinMs = 2000;              // per guest
+constexpr qint64 kPeopleMinMs = 200;
 constexpr qint64 kFileWriteAhead = 2 * Protocol::kFileChunk;   // don't queue more than this per guest
 
 QString S(const char *s) { return QString::fromLatin1(s); }
@@ -41,18 +58,32 @@ QString addressKey(const QHostAddress &a)
     return ok ? QHostAddress(v4).toString() : a.toString();
 }
 
-// Does any "filePath" string anywhere in this payload equal `path`? Generic so
-// video cues' sounds (a nested payload) count without naming every cue type.
-bool payloadUses(const QJsonValue &v, const QString &path)
+// Every "filePath" string anywhere in this payload (objects and arrays, any
+// depth): video cues' sounds are a nested payload.
+void collectPaths(const QJsonValue &v, QSet<QString> &out)
 {
     if (v.isObject()) {
         const auto o = v.toObject();
         for (auto it = o.begin(); it != o.end(); ++it) {
-            if (it.key() == QLatin1String("filePath") && it.value().toString() == path) return true;
-            if (it.value().isObject() && payloadUses(it.value(), path)) return true;
+            if (it.key() == QLatin1String("filePath") && it.value().isString()) {
+                if (!it.value().toString().isEmpty()) out.insert(it.value().toString());
+            } else if (it.value().isObject() || it.value().isArray()) {
+                collectPaths(it.value(), out);
+            }
         }
+    } else if (v.isArray()) {
+        for (const auto &e : v.toArray()) collectPaths(e, out);
     }
-    return false;
+}
+
+bool mediaExtension(const QString &path)
+{
+    static const QSet<QString> ok = {
+        S("wav"), S("aif"), S("aiff"), S("mp3"), S("m4a"), S("aac"), S("flac"), S("ogg"), S("opus"), S("wma"), S("caf"),
+        S("mp4"), S("mov"), S("m4v"), S("mkv"), S("avi"), S("webm"), S("wmv"),
+        S("png"), S("jpg"), S("jpeg"), S("gif"), S("bmp"), S("tif"), S("tiff"), S("webp"),
+    };
+    return ok.contains(QFileInfo(path).suffix().toLower());
 }
 
 QJsonArray peopleJson(const QVector<Person> &people)
@@ -71,7 +102,8 @@ QJsonArray peopleJson(const QVector<Person> &people)
 } // namespace
 
 struct CollabHost::Guest {
-    struct Out { QFile *file; QString path; qint64 total; qint64 offset; };
+    // file is opened when the transfer starts streaming, not when it is asked for.
+    struct Out { QFile *file; QString path; qint64 total; qint64 offset; qint64 mtime; };
 
     QTcpSocket *sock = nullptr;
     Protocol::Decoder dec;
@@ -81,6 +113,8 @@ struct CollabHost::Guest {
     QUuid id;
     QString name;
     QUuid cue;
+    qint64 lastResyncMs = 0;
+    bool resyncQueued = false;
     std::deque<Out> files;      // file reads being streamed, in order
 
     ~Guest()
@@ -99,6 +133,10 @@ CollabHost::CollabHost(QObject *parent)
     m_beaconTimer = new QTimer(this);
     m_beaconTimer->setInterval(Protocol::kBeaconMs);
     connect(m_beaconTimer, &QTimer::timeout, this, &CollabHost::sendBeacon);
+
+    m_peopleTimer = new QTimer(this);
+    m_peopleTimer->setSingleShot(true);
+    connect(m_peopleTimer, &QTimer::timeout, this, &CollabHost::sendPeople);
 }
 
 CollabHost::~CollabHost()
@@ -138,6 +176,7 @@ bool CollabHost::start(core::Workspace *ws, const QString &hostName, quint16 por
     m_code = QStringLiteral("%1").arg(QRandomGenerator::system()->bounded(1000000), 6, 10, QLatin1Char('0'));
     m_badCodes.clear();
     m_stateSent = false;
+    rebuildServable();
 
     m_mirror = new WorkspaceMirror(ws, this);
     connect(m_mirror, &WorkspaceMirror::opsReady, this, &CollabHost::onMirrorOps);
@@ -157,26 +196,37 @@ void CollabHost::stop()
     if (!m_server) return;
     m_beaconTimer->stop();
     m_stateTimer->stop();
+    m_peopleTimer->stop();
     m_server->close();
 
+    // Never wait on a slow guest from here (it runs on the UI thread): write
+    // the bye, ask for a graceful close and let each socket delete itself once
+    // it is down (or after a couple of seconds, whichever is first).
     const auto guests = m_guests;
     m_guests.clear();
     for (Guest *g : guests) {
-        g->sock->disconnect();     // no callbacks into half-torn-down state
-        if (g->sock->state() == QAbstractSocket::ConnectedState) {
-            g->sock->write(Protocol::encodeJson({ { S("op"), S("bye") }, { S("why"), tr("The host stopped sharing.") } }));
-            g->sock->flush();
-            g->sock->waitForBytesWritten(200);
-            g->sock->disconnectFromHost();
-        }
-        g->sock->deleteLater();
+        QTcpSocket *sock = g->sock;
+        sock->disconnect();        // no callbacks into half-torn-down state
+        sock->setParent(nullptr);  // outlive the server
         delete g;
+        if (sock->state() == QAbstractSocket::ConnectedState) {
+            sock->write(Protocol::encodeJson({ { S("op"), S("bye") }, { S("why"), tr("The host stopped sharing.") } }));
+            sock->flush();
+            sock->disconnectFromHost();
+        }
+        if (sock->state() == QAbstractSocket::UnconnectedState) {
+            sock->deleteLater();
+        } else {
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            QTimer::singleShot(2000, sock, &QObject::deleteLater);
+        }
     }
 
     delete m_server;   m_server = nullptr;
     delete m_beacon;   m_beacon = nullptr;
     delete m_mirror;   m_mirror = nullptr;
     m_ws = nullptr;
+    m_servable.clear();
     emit peopleChanged();
 }
 
@@ -211,6 +261,7 @@ void CollabHost::setWorkspace(core::Workspace *ws)
     if (!m_server) return;
     delete m_mirror;
     m_ws = ws;
+    rebuildServable();
     m_mirror = new WorkspaceMirror(ws, this);
     connect(m_mirror, &WorkspaceMirror::opsReady, this, &CollabHost::onMirrorOps);
     for (Guest *g : QVector<Guest *>(m_guests))
@@ -246,7 +297,7 @@ void CollabHost::setHostCue(const QUuid &cue)
 {
     if (m_hostCue == cue) return;
     m_hostCue = cue;
-    if (m_server) sendPeople();
+    if (m_server) schedulePeople();
 }
 
 QVector<Person> CollabHost::people() const
@@ -284,14 +335,43 @@ void CollabHost::onNewConnection()
             continue;
         }
 
+        // Unauthenticated connections are limited: they cost a socket each.
+        int preTotal = 0, preAddr = 0;
+        for (const Guest *o : m_guests)
+            if (!o->joined) { ++preTotal; preAddr += (o->addr == addr); }
+        if (preTotal >= kMaxPreAuthTotal || preAddr >= kMaxPreAuthPerAddress) {
+            sock->abort();
+            sock->deleteLater();
+            continue;
+        }
+
         auto *g = new Guest;
         g->sock = sock;
+        g->dec.setMaxFrame(kPreAuthMaxFrame);
         g->addr = addr;
         m_guests.append(g);
         connect(sock, &QTcpSocket::readyRead, sock, [this, g] { onReadyRead(g); });
         connect(sock, &QTcpSocket::disconnected, sock, [this, g] { onDisconnected(g); });
         connect(sock, &QTcpSocket::bytesWritten, sock, [this, g] { pumpFiles(g); });
+
+        // No valid hello in time: close. (Looked up by socket: g may be gone.)
+        const QPointer<QTcpSocket> guard(sock);
+        QTimer::singleShot(m_helloTimeoutMs, sock, [this, guard] {
+            if (!guard) return;
+            Guest *o = guestForSocket(guard);
+            if (o && !o->joined && !o->dropping) {
+                o->dropping = true;
+                o->sock->abort();       // -> disconnected -> onDisconnected deletes it
+            }
+        });
     }
+}
+
+CollabHost::Guest *CollabHost::guestForSocket(const QTcpSocket *sock) const
+{
+    for (Guest *g : m_guests)
+        if (g->sock == sock) return g;
+    return nullptr;
 }
 
 void CollabHost::onReadyRead(Guest *g)
@@ -359,8 +439,18 @@ void CollabHost::broadcast(const QJsonObject &msg, Guest *except)
             g->sock->write(bytes);
 }
 
+void CollabHost::schedulePeople()
+{
+    const qint64 since = nowMs() - m_lastPeopleMs;
+    if (since >= kPeopleMinMs) sendPeople();
+    else if (!m_peopleTimer->isActive()) m_peopleTimer->start(int(kPeopleMinMs - since));
+}
+
 void CollabHost::sendPeople()
 {
+    if (!m_server) return;
+    m_peopleTimer->stop();
+    m_lastPeopleMs = nowMs();
     broadcast({ { S("op"), S("people") }, { S("people"), peopleJson(people()) } });
     emit peopleChanged();
 }
@@ -373,8 +463,53 @@ void CollabHost::sendResync(Guest *g)
     send(g, { { S("op"), S("resync") }, { S("snapshot"), WorkspaceJson::toJson(*m_ws) } });
 }
 
+// Rate limited: a guest can ask for a full snapshot at most once per 2 s; a
+// request inside the window is answered once the window is over.
+void CollabHost::requestResync(Guest *g)
+{
+    const qint64 since = nowMs() - g->lastResyncMs;
+    if (since >= kResyncMinMs) {
+        g->lastResyncMs = nowMs();
+        sendResync(g);
+        return;
+    }
+    if (g->resyncQueued) return;
+    g->resyncQueued = true;
+    const QPointer<QTcpSocket> guard(g->sock);
+    QTimer::singleShot(int(kResyncMinMs - since) + 20, g->sock, [this, guard] {
+        if (!guard) return;
+        Guest *o = guestForSocket(guard);
+        if (!o) return;
+        o->resyncQueued = false;
+        if (o->dropping) return;
+        o->lastResyncMs = nowMs();
+        sendResync(o);
+    });
+}
+
 void CollabHost::onMirrorOps(const QJsonArray &ops)
 {
+    // What the host's own edits bring into the show may be served to guests.
+    // Anything a guest's batch brings in may not (m_lastEditor is set while a
+    // guest batch is applied and its echo is emitted).
+    if (m_lastEditor.isEmpty()) {
+        QSet<QUuid> removed;                       // a remove + insert of one cue is a move
+        for (const auto &v : ops) {
+            const auto o = v.toObject();
+            if (o.value(S("op")).toString() == QLatin1String("cueRemove"))
+                removed.insert(QUuid(o.value(S("id")).toString()));
+        }
+        for (const auto &v : ops) {
+            const auto o = v.toObject();
+            const QString kind = o.value(S("op")).toString();
+            if (kind == QLatin1String("cueInsert")) {
+                if (!removed.contains(QUuid(o.value(S("id")).toString())))
+                    collectPaths(o.value(S("payload")), m_servable);
+            } else if (kind == QLatin1String("cueSet")) {
+                collectPaths(o.value(S("fields")), m_servable);
+            }
+        }
+    }
     broadcast({ { S("op"), S("ops") },
                 { S("ops"), ops },
                 { S("by"), m_lastEditor.isEmpty() ? S("host") : m_lastEditor } });
@@ -388,6 +523,14 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
 
     if (!g->joined) {
         if (op != QLatin1String("hello")) { dropGuest(g); return; }
+
+        // Blocked meanwhile (a burst of wrong codes from this address): silence.
+        const auto blocked = m_badCodes.constFind(g->addr);
+        if (blocked != m_badCodes.constEnd() && nowMs() < blocked->blockedUntil) {
+            g->dropping = true;
+            g->sock->abort();
+            return;
+        }
 
         if (msg.value(S("protocol")).toInt(-1) != Protocol::kVersion) {
             send(g, { { S("op"), S("refused") },
@@ -419,6 +562,7 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
         QString name = msg.value(S("name")).toString().trimmed().left(40);
         if (name.isEmpty()) name = tr("Guest");
         g->name = name;
+        g->dec.setMaxFrame(Protocol::kMaxFrame);
         g->id = QUuid::createUuid();
         m_badCodes.remove(g->addr);
 
@@ -444,7 +588,7 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
             send(g, { { S("op"), S("notice") },
                       { S("text"), m_state.locked ? tr("The show is locked: editing is off.")
                                                   : tr("The host has turned guest editing off.") } });
-            sendResync(g);
+            requestResync(g);
             return;
         }
         m_mirror->flush();                 // host changes still queued aren't the guest's
@@ -454,14 +598,14 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
         m_lastEditor.clear();
         if (!r.ok) {
             emit logMessage(tr("%1's edit didn't fit (%2); resyncing them").arg(g->name, r.error));
-            sendResync(g);
+            requestResync(g);
         }
         emit editedBy(g->name);
     } else if (op == QLatin1String("resyncReq")) {
-        sendResync(g);
+        requestResync(g);
     } else if (op == QLatin1String("presence")) {
         g->cue = QUuid(msg.value(S("cue")).toString());
-        sendPeople();
+        schedulePeople();
     } else if (op == QLatin1String("go") || op == QLatin1String("panic")) {
         if (!m_state.allowGo) {
             send(g, { { S("op"), S("notice") }, { S("text"), tr("Guests can't GO on this show.") } });
@@ -470,9 +614,15 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
         if (op == QLatin1String("go")) emit goRequested(g->name);
         else                           emit panicRequested(g->name);
     } else if (op == QLatin1String("save")) {
+        if (!m_state.allowEdit || m_state.locked) {
+            send(g, { { S("op"), S("notice") },
+                      { S("text"), m_state.locked ? tr("The show is locked: saving from here is off.")
+                                                  : tr("Guests can't save on this show.") } });
+            return;
+        }
         emit saveRequested(g->name);
     } else if (op == QLatin1String("fileReq")) {
-        sendFile(g, msg.value(S("path")).toString());
+        sendFile(g, msg);
     } else if (op == QLatin1String("bye")) {
         dropGuest(g, tr("Goodbye."));
     }
@@ -481,49 +631,101 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
 
 // ── files ───────────────────────────────────────────────────────────────
 
-bool CollabHost::fileIsInShow(const QString &path) const
+void CollabHost::rebuildServable()
 {
-    if (!m_ws || path.isEmpty()) return false;
+    m_servable.clear();
+    if (!m_ws) return;
     for (const auto &list : m_ws->cueLists())
         for (int r = 0; r < list->cueCount(); ++r)
-            if (payloadUses(list->cueAt(r)->toPayload(), path)) return true;
-    return false;
+            collectPaths(list->cueAt(r)->toPayload(), m_servable);
 }
 
-void CollabHost::sendFile(Guest *g, const QString &path)
+// A guest may only read what the host itself put in the show: a path that was
+// in the show when hosting started (or the workspace was swapped), or that the
+// host's own edits brought in later. Paths a guest's ops introduced never
+// qualify (unless already allowed). On top of that: local absolute paths only
+// (no \\server\share, which would make the host open network connections),
+// regular files, media extensions.
+bool CollabHost::canServe(const QString &path) const
 {
+    if (path.isEmpty() || !m_servable.contains(path)) return false;
+    if (path.startsWith(QStringLiteral("\\\\")) || path.startsWith(QStringLiteral("//"))) return false;
+    if (QDir::isRelativePath(path)) return false;
+    if (!mediaExtension(path)) return false;
+    return QFileInfo(path).isFile();
+}
+
+void CollabHost::sendFile(Guest *g, const QJsonObject &req)
+{
+    const QString path = req.value(S("path")).toString();
     auto missing = [&] { send(g, { { S("op"), S("fileMissing") }, { S("path"), path } }); };
-    if (!fileIsInShow(path)) { missing(); return; }
+    if (!canServe(path)) { missing(); return; }
     for (const auto &o : g->files)
         if (o.path == path) return;          // already on its way
-    auto *f = new QFile(path);
-    if (!f->open(QIODevice::ReadOnly)) { delete f; missing(); return; }
-    g->files.push_back({ f, path, f->size(), 0 });
+    if (int(g->files.size()) >= kMaxFileQueue) { missing(); return; }
+
+    const QFileInfo fi(path);
+    const qint64 mtime = fi.lastModified().toMSecsSinceEpoch();
+    // The guest's cached copy is still current: no need to send it again.
+    if (req.contains(S("size")) && req.contains(S("mtime"))
+        && qint64(req.value(S("size")).toDouble(-1)) == fi.size()
+        && qint64(req.value(S("mtime")).toDouble(-1)) == mtime) {
+        send(g, { { S("op"), S("fileSame") }, { S("path"), path } });
+        return;
+    }
+    g->files.push_back({ nullptr, path, fi.size(), 0, mtime });
     pumpFiles(g);
 }
 
 // A few chunks at a time: more are queued as the socket drains (bytesWritten),
-// so a 500 MB file doesn't sit in memory or stall the event loop.
+// so a 500 MB file doesn't sit in memory or stall the event loop. Up to
+// kMaxFileStreams files are streamed at once (round robin); the rest wait.
 void CollabHost::pumpFiles(Guest *g)
 {
     if (!m_guests.contains(g)) return;
-    while (!g->files.empty() && g->sock->state() == QAbstractSocket::ConnectedState
+    bool progress = true;
+    while (progress && !g->files.empty() && g->sock->state() == QAbstractSocket::ConnectedState
            && g->sock->bytesToWrite() < kFileWriteAhead) {
-        auto &o = g->files.front();
-        const QByteArray bytes = o.file->read(Protocol::kFileChunk);
-        if (bytes.isEmpty() && o.offset < o.total) {      // file shrank under us
-            send(g, { { S("op"), S("fileMissing") }, { S("path"), o.path } });
-            delete o.file;
-            g->files.pop_front();
-            continue;
-        }
-        g->sock->write(Protocol::encodeFileChunk({ { S("path"), o.path },
-                                                   { S("offset"), double(o.offset) },
-                                                   { S("total"), double(o.total) } }, bytes));
-        o.offset += bytes.size();
-        if (o.offset >= o.total) {
-            delete o.file;
-            g->files.pop_front();
+        progress = false;
+        size_t active = std::min<size_t>(g->files.size(), kMaxFileStreams);
+        for (size_t i = 0; i < active && g->sock->bytesToWrite() < kFileWriteAhead;) {
+            auto &o = g->files[i];
+            if (!o.file) {
+                auto *f = new QFile(o.path);
+                if (!f->open(QIODevice::ReadOnly)) {
+                    delete f;
+                    send(g, { { S("op"), S("fileMissing") }, { S("path"), o.path } });
+                    g->files.erase(g->files.begin() + qptrdiff(i));
+                    active = std::min<size_t>(g->files.size(), kMaxFileStreams);
+                    progress = true;
+                    continue;
+                }
+                o.file = f;
+                o.total = f->size();
+            }
+            const QByteArray bytes = o.file->read(Protocol::kFileChunk);
+            if (bytes.isEmpty() && o.offset < o.total) {      // file shrank under us
+                send(g, { { S("op"), S("fileMissing") }, { S("path"), o.path } });
+                delete o.file;
+                g->files.erase(g->files.begin() + qptrdiff(i));
+                active = std::min<size_t>(g->files.size(), kMaxFileStreams);
+                progress = true;
+                continue;
+            }
+            g->sock->write(Protocol::encodeFileChunk({ { S("path"), o.path },
+                                                       { S("offset"), double(o.offset) },
+                                                       { S("total"), double(o.total) },
+                                                       { S("size"), double(o.total) },
+                                                       { S("mtime"), double(o.mtime) } }, bytes));
+            o.offset += bytes.size();
+            progress = true;
+            if (o.offset >= o.total) {
+                delete o.file;
+                g->files.erase(g->files.begin() + qptrdiff(i));
+                active = std::min<size_t>(g->files.size(), kMaxFileStreams);
+            } else {
+                ++i;
+            }
         }
     }
 }

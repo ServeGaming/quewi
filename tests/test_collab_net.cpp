@@ -1,5 +1,6 @@
 // Collaboration over real sockets: one process, everything on 127.0.0.1.
 #include <QDir>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QRandomGenerator>
 #include <QSignalSpy>
@@ -8,6 +9,17 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUdpSocket>
+#include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QList>
+#include <QStringList>
+#include <QUuid>
+#include <QVector>
 
 #include "audio/AudioCue.h"
 #include "collab/CollabGuest.h"
@@ -155,6 +167,34 @@ class CollabNetTests : public QObject {
     void editName(cues::Cue *c, const QString &v)
     {
         m_ws->undoStack()->push(new core::EditCueFieldCommand(c, S("name"), c->field(S("name")), v));
+    }
+
+    static QString writeFile(const QTemporaryDir &dir, const QString &name, const QByteArray &data)
+    {
+        const QString p = dir.filePath(name);
+        QFile f(p);
+        if (f.open(QIODevice::WriteOnly)) f.write(data);
+        return p;
+    }
+    static QJsonObject setPath(const QString &list, const QUuid &id, const QString &path)
+    {
+        return { { S("op"), S("cueSet") }, { S("list"), list }, { S("id"), id.toString() },
+                 { S("fields"), QJsonObject{ { S("filePath"), path } } } };
+    }
+    cues::Cue *addAudio(const QString &path)
+    {
+        auto a = std::make_unique<audio::AudioCue>();
+        if (!path.isEmpty()) a->setField(S("filePath"), path);
+        auto *p = a.get();
+        L(*m_ws)->insertCue(0, std::move(a));
+        return p;
+    }
+    int chunks(Raw &raw)
+    {
+        raw.pump();
+        int n = 0;
+        for (const auto &f : std::as_const(raw.frames)) n += f.kind == P::Frame::FileChunk;
+        return n;
     }
 
 private slots:
@@ -747,6 +787,277 @@ private slots:
         QCOMPARE(a->g->resolve(secret), QString());
         QTRY_VERIFY_WITH_TIMEOUT(!a->notices.isEmpty(), 3000);
         QVERIFY(!QFile::exists(CollabGuest::cachePathFor(secret)));
+    }
+
+    // ── review fixes ────────────────────────────────────────────────────
+
+    // A guest can point a cue at any path through ops, then ask for it.
+    void guestIntroducedPathIsNeverServed()
+    {
+        QTemporaryDir dir;
+        const QString secret = writeFile(dir, S("secret.wav"), QByteArray(5000, 's'));
+        const QString shown = writeFile(dir, S("shown.wav"), QByteArray(5000, 'h'));
+        auto *cue = addAudio(QString());
+        QTest::qWait(50);
+
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code()));
+        QVERIFY(raw.waitFor(S("welcome")));
+        const QString list = L(*m_ws)->id().toString();
+
+        // Guest sets filePath on an existing cue, and inserts a new one with a path.
+        const QUuid newId = QUuid::createUuid();
+        raw.send({ { S("op"), S("ops") }, { S("ops"), QJsonArray{
+            setPath(list, cue->id(), secret),
+            QJsonObject{ { S("op"), S("cueInsert") }, { S("list"), list }, { S("after"), QJsonValue() },
+                         { S("id"), newId.toString() }, { S("type"), S("audio") },
+                         { S("payload"), QJsonObject{ { S("filePath"), shown } } } } } } });
+        QTRY_COMPARE_WITH_TIMEOUT(cue->field(S("filePath")).toString(), secret, 3000);   // it did apply
+
+        raw.send({ { S("op"), S("fileReq") }, { S("path"), secret } });
+        raw.send({ { S("op"), S("fileReq") }, { S("path"), shown } });
+        QTRY_COMPARE_WITH_TIMEOUT(raw.count(S("fileMissing")), 2, 3000);
+        QTest::qWait(100);
+        QCOMPARE(chunks(raw), 0);
+        QVERIFY(!m_host->canServe(secret));
+        QVERIFY(!m_host->canServe(shown));
+    }
+
+    // What the host itself adds is served; a path that was already allowed is
+    // still allowed when a guest uses it too.
+    void hostAddedFileIsServed()
+    {
+        QTemporaryDir dir;
+        const QByteArray data(300000, 'k');
+        const QString path = writeFile(dir, S("added.WAV"), data);
+        addAudio(path);
+
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code()));
+        QVERIFY(raw.waitFor(S("welcome")));
+        raw.send({ { S("op"), S("fileReq") }, { S("path"), path } });
+        QTRY_VERIFY_WITH_TIMEOUT(chunks(raw) >= 2, 3000);
+        QCOMPARE(raw.count(S("fileMissing")), 0);
+        QJsonObject hdr;
+        for (const auto &f : std::as_const(raw.frames))
+            if (f.kind == P::Frame::FileChunk) { hdr = f.json; break; }
+        QCOMPARE(qint64(hdr.value(S("size")).toDouble()), qint64(data.size()));
+        QVERIFY(hdr.value(S("mtime")).toDouble() > 0);
+    }
+
+    // Network paths, odd extensions, relative paths: never, even if the host put them there.
+    void unsafeShowPathsAreNotServed()
+    {
+        QTemporaryDir dir;
+        const QString txt = writeFile(dir, S("notes.txt"), "hello");
+        const QString unc = S("\\\\127.0.0.1\\share\\a.wav");
+        const QString unc2 = S("//127.0.0.1/share/a.wav");
+        const QString rel = S("relative.wav");
+        for (const QString &p : { txt, unc, unc2, rel }) addAudio(p);
+        QTest::qWait(50);
+
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code()));
+        QVERIFY(raw.waitFor(S("welcome")));
+        for (const QString &p : { txt, unc, unc2, rel })
+            raw.send({ { S("op"), S("fileReq") }, { S("path"), p } });
+        QTRY_COMPARE_WITH_TIMEOUT(raw.count(S("fileMissing")), 4, 3000);
+        QCOMPARE(chunks(raw), 0);
+    }
+
+    void helloTimeoutClosesConnection()
+    {
+        m_host->setHelloTimeoutMs(300);
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        QTRY_COMPARE_WITH_TIMEOUT(raw.sock.state(), QAbstractSocket::UnconnectedState, 3000);
+    }
+
+    void preAuthConnectionsAreCapped()
+    {
+        Raw a, b, c, d;
+        QVERIFY(a.connectTo(m_host->port()));
+        QVERIFY(b.connectTo(m_host->port()));
+        QVERIFY(c.connectTo(m_host->port()));
+        QTest::qWait(100);
+        d.sock.connectToHost(kLocal, m_host->port());      // may connect at TCP level, then is closed
+        QTRY_COMPARE_WITH_TIMEOUT(d.sock.state(), QAbstractSocket::UnconnectedState, 3000);
+        QCOMPARE(a.sock.state(), QAbstractSocket::ConnectedState);
+        QCOMPARE(c.sock.state(), QAbstractSocket::ConnectedState);
+    }
+
+    void preAuthFramesAreSmall()
+    {
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        QJsonObject h = raw.hello(m_host->code());
+        h.insert(S("pad"), QString(80000, QLatin1Char('x')));
+        raw.send(h);
+        QTRY_COMPARE_WITH_TIMEOUT(raw.sock.state(), QAbstractSocket::UnconnectedState, 3000);
+        QCOMPARE(raw.count(S("welcome")), 0);
+    }
+
+    // Connections that were already waiting when the address got blocked are
+    // refused too, even with the right code.
+    void blockAppliesToConnectionsAlreadyWaiting()
+    {
+        for (int i = 0; i < 4; ++i) {
+            Rig rig;
+            rig.g->connectTo(kLocal, m_host->port(), S("Eve"), S("00000%1").arg(i));
+            QTRY_VERIFY_WITH_TIMEOUT(!rig.lefts.isEmpty(), 5000);
+        }
+        Raw w1, w2;
+        QVERIFY(w1.connectTo(m_host->port()));
+        QVERIFY(w2.connectTo(m_host->port()));
+        QTest::qWait(100);
+        w1.send(w1.hello(S("999999")));            // the 5th wrong code: blocked
+        QVERIFY(w1.waitFor(S("refused")));
+        w2.send(w2.hello(m_host->code()));
+        QTRY_COMPARE_WITH_TIMEOUT(w2.sock.state(), QAbstractSocket::UnconnectedState, 3000);
+        QCOMPARE(w2.count(S("welcome")), 0);
+    }
+
+    void saveNeedsEditRights()
+    {
+        Rig *a = joined(S("Alice"));
+        QSignalSpy save(m_host.get(), &CollabHost::saveRequested);
+        m_host->setState(st(/*locked*/ true));
+        QTRY_VERIFY_WITH_TIMEOUT(a->g->state().locked, 3000);
+        a->g->requestSave();
+        QTRY_VERIFY_WITH_TIMEOUT(!a->notices.isEmpty(), 3000);
+        m_host->setState(st(false, /*edit*/ false));
+        QTRY_VERIFY_WITH_TIMEOUT(!a->g->state().locked, 3000);
+        a->notices.clear();
+        a->g->requestSave();
+        QTRY_VERIFY_WITH_TIMEOUT(!a->notices.isEmpty(), 3000);
+        QTest::qWait(100);
+        QCOMPARE(save.count(), 0);
+    }
+
+    void resyncRequestsAreRateLimited()
+    {
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code()));
+        QVERIFY(raw.waitFor(S("welcome")));
+        for (int i = 0; i < 6; ++i) raw.send({ { S("op"), S("resyncReq") } });
+        QTRY_COMPARE_WITH_TIMEOUT(raw.count(S("resync")), 1, 3000);
+        QTest::qWait(300);
+        QCOMPARE(raw.count(S("resync")), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(raw.count(S("resync")), 2, 4000);   // the queued one, after the window
+        QTest::qWait(300);
+        QCOMPARE(raw.count(S("resync")), 2);
+    }
+
+    void presenceIsCoalesced()
+    {
+        Raw a, b;
+        QVERIFY(a.connectTo(m_host->port()));
+        a.send(a.hello(m_host->code(), P::kVersion, S("A")));
+        QVERIFY(a.waitFor(S("welcome")));
+        QVERIFY(b.connectTo(m_host->port()));
+        b.send(b.hello(m_host->code(), P::kVersion, S("B")));
+        QVERIFY(b.waitFor(S("welcome")));
+        QTest::qWait(300);
+        const int before = a.count(S("people"));
+        for (int i = 0; i < 30; ++i)
+            b.send({ { S("op"), S("presence") }, { S("cue"), QUuid::createUuid().toString() } });
+        QTest::qWait(800);
+        const int got = a.count(S("people")) - before;
+        QVERIFY2(got >= 1 && got <= 4, qPrintable(QString::number(got)));
+    }
+
+    // A read-only guest that keeps editing asks for a resync at most every 2 s.
+    void readOnlyGuestResyncIsRateLimited()
+    {
+        Rig *a = joined(S("Alice"));
+        m_host->setState(st(false, /*edit*/ false));
+        QTRY_VERIFY_WITH_TIMEOUT(!a->g->state().allowEdit, 3000);
+        const int base = a->snapshots;
+        L(*a->ws)->cueAt(0)->setField(S("name"), S("one"));
+        QTRY_COMPARE_WITH_TIMEOUT(a->snapshots, base + 1, 3000);
+        L(*a->ws)->cueAt(0)->setField(S("name"), S("two"));
+        QTest::qWait(500);
+        QCOMPARE(a->snapshots, base + 1);                    // held back
+        QTRY_COMPARE_WITH_TIMEOUT(a->snapshots, base + 2, 4000);   // sent once the window passed
+        QTRY_VERIFY_WITH_TIMEOUT(sameAsHost(a), 3000);
+    }
+
+    // Edits queued in the same turn as leave() still reach the host.
+    void leaveFlushesQueuedEdits()
+    {
+        Rig *a = joined(S("Alice"));
+        L(*a->ws)->cueAt(0)->setField(S("name"), S("last words"));
+        a->g->leave();
+        QTRY_COMPARE_WITH_TIMEOUT(L(*m_ws)->cueAt(0)->field(S("name")).toString(), S("last words"), 3000);
+    }
+
+    // stop() doesn't wait on guests.
+    void hostStopIsQuick()
+    {
+        Rig *a = joined(S("Alice"));
+        Rig *b = joined(S("Bob"));
+        QElapsedTimer t;
+        t.start();
+        m_host->stop();
+        QVERIFY2(t.elapsed() < 150, qPrintable(QString::number(t.elapsed())));
+        QTRY_VERIFY_WITH_TIMEOUT(!a->lefts.isEmpty() && !b->lefts.isEmpty(), 5000);
+    }
+
+    // A changed host file replaces the guest's cached copy; an unchanged one is not sent again.
+    void changedHostFileIsFetchedAgain()
+    {
+        QTemporaryDir dir;
+        const QString path = writeFile(dir, S("take.wav"), QByteArray(70000, 'a'));
+        addAudio(path);
+        QFile::remove(CollabGuest::cachePathFor(path));
+        QFile::remove(CollabGuest::cachePathFor(path) + S(".meta"));
+        {
+            Rig *a = join(S("Alice"));
+            a->g->setUseLocalFiles(false);
+            QSignalSpy arrived(a->g.get(), &CollabGuest::fileArrived);
+            QTRY_COMPARE_WITH_TIMEOUT(arrived.count(), 1, 10000);   // fetched up front
+            QVERIFY(QFile::exists(CollabGuest::cachePathFor(path) + S(".meta")));
+        }
+        m_rigs.clear();
+
+        // Unchanged: a new session validates, nothing is streamed.
+        Rig *b = join(S("Bob"));
+        b->g->setUseLocalFiles(false);
+        QSignalSpy same(b->g.get(), &CollabGuest::fileArrived);
+        QTRY_VERIFY_WITH_TIMEOUT(b->snapshots >= 1, 5000);
+        QVERIFY(!b->g->resolve(path).isEmpty());                  // cached copy usable at once
+        QTest::qWait(500);
+        QCOMPARE(same.count(), 0);
+        m_rigs.clear();
+
+        // Changed on the host: the next session gets the new bytes.
+        writeFile(dir, S("take.wav"), QByteArray(90000, 'b'));
+        Rig *c = join(S("Cy"));
+        c->g->setUseLocalFiles(false);
+        QSignalSpy fresh(c->g.get(), &CollabGuest::fileArrived);
+        QTRY_VERIFY_WITH_TIMEOUT(c->snapshots >= 1, 5000);
+        QVERIFY(!c->g->resolve(path).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(fresh.count(), 1, 10000);
+        QFile got(CollabGuest::cachePathFor(path));
+        QVERIFY(got.open(QIODevice::ReadOnly));
+        QCOMPARE(got.readAll(), QByteArray(90000, 'b'));
+    }
+
+    // "The host doesn't have it" is not asked again at once.
+    void missingFileIsNotHammered()
+    {
+        Rig *a = joined(S("Alice"));
+        a->g->setUseLocalFiles(false);
+        const QString nope = S("C:/definitely/not/in/show.wav");
+        QCOMPARE(a->g->resolve(nope), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(a->notices.size(), 1, 3000);
+        QCOMPARE(a->g->resolve(nope), QString());
+        QTest::qWait(300);
+        QCOMPARE(a->notices.size(), 1);
     }
 
     // ── abuse ───────────────────────────────────────────────────────────

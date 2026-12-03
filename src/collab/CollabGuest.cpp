@@ -15,6 +15,12 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUdpSocket>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QUuid>
+#include <QVector>
 
 #include <algorithm>
 
@@ -163,6 +169,10 @@ void CollabGuest::connectTo(const QHostAddress &address, quint16 port,
     qDeleteAll(m_incoming);
     m_incoming.clear();
     m_requested.clear();
+    m_missingAt.clear();
+    m_incomingMeta.clear();
+    m_lastResyncMs = 0;
+    m_resyncQueued = false;
     delete m_mirror;
     m_mirror = nullptr;
     m_dec = Protocol::Decoder();
@@ -206,12 +216,14 @@ void CollabGuest::finish(const QString &why)
 void CollabGuest::leave()
 {
     if (!m_sock) { finish(QString()); return; }
+    // Edits queued in this event-loop turn go out first (m_sock must still be
+    // set for onMirrorOps -> send()).
+    if (m_mirror && m_joined) m_mirror->flush();
     m_leaving = true;
     QTcpSocket *sock = m_sock;
     m_sock = nullptr;
     sock->disconnect(this);
     if (sock->state() == QAbstractSocket::ConnectedState) {
-        if (m_mirror) m_mirror->flush();
         sock->write(Protocol::encodeJson({ { S("op"), S("bye") } }));
         sock->flush();
         sock->disconnectFromHost();
@@ -347,8 +359,14 @@ void CollabGuest::handle(const QJsonObject &msg)
     } else if (op == QLatin1String("notice")) {
         emit notice(msg.value(S("text")).toString());
     } else if (op == QLatin1String("fileMissing")) {
-        emit notice(tr("The host doesn't have the file %1.")
-                        .arg(QFileInfo(msg.value(S("path")).toString()).fileName()));
+        const QString path = msg.value(S("path")).toString();
+        // Let a later resolve() ask again, but not more than once per 10 s.
+        m_requested.remove(path);
+        m_missingAt.insert(path, nowMs());
+        delete m_incoming.take(path);
+        emit notice(tr("The host doesn't have the file %1.").arg(QFileInfo(path).fileName()));
+    } else if (op == QLatin1String("fileSame")) {
+        // Our cached copy is current; nothing to do.
     } else if (op == QLatin1String("bye")) {
         m_byeWhy = msg.value(S("why")).toString();
     }
@@ -358,11 +376,32 @@ void CollabGuest::onMirrorOps(const QJsonArray &ops)
 {
     if (canEdit()) {
         send({ { S("op"), S("ops") }, { S("ops"), ops } });
-    } else {
-        // Not sent: the host would refuse. Put the guest's copy back in step.
-        emit notice(tr("Editing is off — the host's show is locked or read-only."));
-        send({ { S("op"), S("resyncReq") } });
+        return;
     }
+    // Not sent: the host would refuse. If something the user could edit was
+    // dropped, put the guest's copy back in step (rate limited). A change that
+    // is only derived data (an audio file finishing decoding) is no edit.
+    if (!m_mirror || !m_mirror->hasRealChange(ops)) return;
+    emit notice(tr("Editing is off — the host's show is locked or read-only."));
+    requestResync();
+}
+
+void CollabGuest::requestResync()
+{
+    const qint64 since = nowMs() - m_lastResyncMs;
+    if (since >= 2000) {
+        m_lastResyncMs = nowMs();
+        send({ { S("op"), S("resyncReq") } });
+        return;
+    }
+    if (m_resyncQueued) return;
+    m_resyncQueued = true;
+    QTimer::singleShot(int(2000 - since) + 20, this, [this] {
+        m_resyncQueued = false;
+        if (!m_joined) return;
+        m_lastResyncMs = nowMs();
+        send({ { S("op"), S("resyncReq") } });
+    });
 }
 
 std::unique_ptr<core::Workspace> CollabGuest::takeWorkspace()
@@ -414,14 +453,33 @@ QString CollabGuest::cachePathFor(const QString &hostPath)
 QString CollabGuest::resolve(const QString &hostPath)
 {
     if (hostPath.isEmpty()) return {};
+    // A same-path local file is used as is: we can't know the host's size
+    // before fetching, so a different file at the same path on this machine
+    // wins (documented limitation; real guests are other computers).
     if (m_useLocal && QFileInfo::exists(hostPath)) return hostPath;
     const QString cached = cachePathFor(hostPath);
-    if (QFileInfo::exists(cached)) return cached;      // only ever renamed into place when complete
-    if (m_joined && !m_requested.contains(hostPath)) {
+    const bool have = QFileInfo::exists(cached);       // only ever renamed into place when complete
+    // Once per connection per path: ask. With a cached copy the request says
+    // what we have; the host answers fileSame (nothing to do) or sends the
+    // newer file, which then replaces ours. After "the host doesn't have it",
+    // not again within 10 s.
+    if (m_joined && !m_requested.contains(hostPath)
+        && nowMs() - m_missingAt.value(hostPath, -1000000) >= 10000) {
         m_requested.insert(hostPath);
-        send({ { S("op"), S("fileReq") }, { S("path"), hostPath } });
+        QJsonObject req{ { S("op"), S("fileReq") }, { S("path"), hostPath } };
+        if (have) {
+            QFile meta(metaPathFor(cached));
+            if (meta.open(QIODevice::ReadOnly)) {
+                const auto o = QJsonDocument::fromJson(meta.readAll()).object();
+                if (o.contains(S("size")) && o.contains(S("mtime"))) {
+                    req.insert(S("size"), o.value(S("size")));
+                    req.insert(S("mtime"), o.value(S("mtime")));
+                }
+            }
+        }
+        send(req);
     }
-    return {};
+    return have ? cached : QString();
 }
 
 void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes)
@@ -443,12 +501,17 @@ void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes
             return;
         }
         m_incoming.insert(path, f);
+        m_incomingMeta.insert(path, QJsonObject{
+            { S("size"),  header.contains(S("size")) ? header.value(S("size")) : QJsonValue(double(total)) },
+            { S("mtime"), header.value(S("mtime")) } });
     }
     if (offset != f->size() || f->write(bytes) != bytes.size()) {
         emit notice(tr("Receiving %1 failed.").arg(QFileInfo(path).fileName()));
         f->remove();
         delete m_incoming.take(path);
+        m_incomingMeta.remove(path);
         m_requested.remove(path);
+        m_missingAt.insert(path, nowMs());
         return;
     }
     if (offset + bytes.size() >= total) {
@@ -456,11 +519,17 @@ void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes
         QFile::remove(finalPath);
         if (f->rename(finalPath)) {
             delete m_incoming.take(path);
+            QFile meta(metaPathFor(finalPath));
+            if (meta.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                meta.write(QJsonDocument(m_incomingMeta.value(path)).toJson(QJsonDocument::Compact));
+            m_incomingMeta.remove(path);
             emit fileArrived(path, finalPath);
         } else {
             f->remove();
             delete m_incoming.take(path);
+            m_incomingMeta.remove(path);
             m_requested.remove(path);
+            m_missingAt.insert(path, nowMs());
             emit notice(tr("Couldn't save %1.").arg(QFileInfo(path).fileName()));
         }
     }

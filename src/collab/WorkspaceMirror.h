@@ -7,6 +7,8 @@
 #include <QPointer>
 #include <QSet>
 #include <QUuid>
+#include <QList>
+#include <QStringList>
 
 #include "core/Workspace.h"   // QPointer<Workspace> needs the complete type
 
@@ -40,9 +42,22 @@ public:
     struct ApplyResult {
         bool ok = true;            // false: something didn't fit (unknown list/cue id…)
         bool structural = false;   // a cue was inserted/removed/moved, or lists changed
+        bool listRemoved = false;  // a cue list was removed (the workspace's undo stack was cleared)
         QString error;             // first problem, for logs
     };
     ApplyResult applyOps(const QJsonArray &ops, bool undo, const QString &undoText = {});
+
+    // Payload keys that are derived at runtime, not user edits (an audio cue's
+    // durationSeconds once its file decodes; the same inside a video cue's
+    // "sound"). The ONE list: they are never diffed, never sent, never cause
+    // ops; received ones are applied harmlessly (fromPayload ignores them).
+    // Dotted names address a key inside a nested object.
+    static QStringList derivedKeys(const QString &cueType);
+    static QJsonObject stripDerived(const QString &cueType, QJsonObject payload);
+
+    // Does any op in this (outgoing) batch change something the user can edit?
+    // (A cueSet of derived keys only does not.)
+    bool hasRealChange(const QJsonArray &ops) const;
 
     // Emit whatever is queued now instead of waiting for the event loop
     // (tests; and before a guest disconnects).

@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QStringList>
 #include <QUuid>
+#include <QJsonObject>
 
 namespace quewi::collab::WorkspaceJson {
 

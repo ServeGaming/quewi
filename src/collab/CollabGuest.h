@@ -11,6 +11,8 @@
 #include <QPointer>
 #include <QSet>
 #include <QVector>
+#include <QJsonValue>
+#include <QUuid>
 
 #include <memory>
 
@@ -131,7 +133,13 @@ private:
     std::unique_ptr<core::Workspace> m_pendingWs;
     QPointer<core::Workspace> m_ws;
     WorkspaceMirror *m_mirror = nullptr;
-    QSet<QString> m_requested;                 // host paths asked for
+    QSet<QString> m_requested;                 // host paths asked for this connection
+    QHash<QString, qint64> m_missingAt;        // host path -> when the host said it lacks it
+    QHash<QString, QJsonObject> m_incomingMeta; // host path -> {size, mtime} from the first chunk
+    qint64 m_lastResyncMs = 0;                 // our last resyncReq
+    bool m_resyncQueued = false;
+    void requestResync();                      // rate limited: one per 2 s
+    static QString metaPathFor(const QString &cachePath) { return cachePath + QStringLiteral(".meta"); }
     QHash<QString, QFile *> m_incoming;        // host path → partial file
 };
 

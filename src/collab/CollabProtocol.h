@@ -44,12 +44,16 @@ public:
     // Next complete frame, if any.
     std::optional<Frame> next();
     QString error() const { return m_error; }
+    // Largest frame accepted (default kMaxFrame). The host keeps this small
+    // until a guest has joined.
+    void setMaxFrame(qint64 bytes) { m_max = bytes; }
 private:
     bool fail(const QString &why);
     QByteArray m_buf;
     std::deque<Frame> m_frames;
     QString    m_error;
     bool       m_broken = false;
+    qint64     m_max = kMaxFrame;
 };
 
 QJsonObject makeBeacon(const QString &computerName, const QString &showName, quint16 tcpPort);

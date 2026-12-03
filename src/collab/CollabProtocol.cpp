@@ -2,6 +2,7 @@
 
 #include <QJsonDocument>
 #include <QtEndian>
+#include <QJsonObject>
 
 namespace quewi::collab::Protocol {
 
@@ -58,7 +59,7 @@ bool Decoder::feed(const QByteArray &bytes)
     qsizetype pos = 0;
     while (m_buf.size() - pos >= 4) {
         const quint32 len = qFromBigEndian<quint32>(m_buf.constData() + pos);
-        if (len < 1 || qint64(len) > kMaxFrame)
+        if (len < 1 || qint64(len) > m_max)
             return fail(QStringLiteral("frame size %1 not allowed").arg(len));
         if (qint64(m_buf.size() - pos) < 4 + qint64(len)) break;   // wait for the rest
 
