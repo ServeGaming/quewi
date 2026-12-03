@@ -29,6 +29,9 @@ signals:
     // Cue row density change on the Theme page. MainWindow rewires the
     // CueListView's row height delegate.
     void rowDensityChanged(const QString &density);
+    // A choice on the GO buttons page (per-list GO on/off, or which transport
+    // buttons show). MainWindow re-reads the settings and applies them live.
+    void transportButtonsChanged();
 };
 
 } // namespace quewi::ui

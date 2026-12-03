@@ -5,6 +5,7 @@
 #include "ui/LightingDeskDialog.h"
 #include "ui/SafeKey.h"
 #include "ui/Theme.h"
+#include "ui/TransportBar.h"
 #include "audio/AudioEngine.h"
 #include "core/CueListModel.h"
 #include "core/LightingDesk.h"
@@ -648,6 +649,71 @@ QWidget *makeOscPage(QWidget *parent)
 // ── Show Mode ─────────────────────────────────────────────────────
 // Operator-safety surface. PIN is stored in plain QSettings — good
 // enough to deter idle clicks during a show, not a security boundary.
+// The bottom bar's buttons: a GO per cue list (on by default) and which of
+// the others show. Everything applies live through transportButtonsChanged.
+QWidget *makeTransportPage(PreferencesDialog *dlg, QWidget *parent)
+{
+    auto *page  = new QWidget(parent);
+    auto *outer = new QVBoxLayout(page);
+    outer->setContentsMargins(16, 16, 16, 16);
+    outer->setSpacing(12);
+    QSettings s(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
+
+    auto *listBox = new QGroupBox(QObject::tr("Cue list GO buttons"), page);
+    auto *listLay = new QVBoxLayout(listBox);
+    auto *perList = new QCheckBox(QObject::tr("A GO button for each cue list"), listBox);
+    perList->setObjectName(QStringLiteral("prefListGo"));
+    perList->setChecked(s.value(TransportBar::listGoSettingsKey(), true).toBool());
+    QObject::connect(perList, &QCheckBox::toggled, listBox, [dlg](bool on) {
+        QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"))
+            .setValue(TransportBar::listGoSettingsKey(), on);
+        if (dlg) emit dlg->transportButtonsChanged();
+    });
+    listLay->addWidget(perList);
+    auto *listHint = new QLabel(QObject::tr(
+        "With two or more cue lists, the bottom bar gets one GO per list "
+        "(\"GO · Act 1\"). Each fires that list's own standby cue, whichever "
+        "tab is up. Switching tabs keeps every list's place."), listBox);
+    listHint->setWordWrap(true);
+    listHint->setStyleSheet(QStringLiteral("color:%1;").arg(Theme::tokens().ink60.name()));
+    listLay->addWidget(listHint);
+    outer->addWidget(listBox);
+
+    auto *btnBox = new QGroupBox(QObject::tr("Transport buttons to show"), page);
+    auto *btnLay = new QVBoxLayout(btnBox);
+    struct Row { TransportBar::Button b; QString label; QString objName; };
+    const Row rows[] = {
+        { TransportBar::Button::Go,      QObject::tr("GO"),                        QStringLiteral("prefShowGo") },
+        { TransportBar::Button::DcaGo,   QObject::tr("DCA GO"),                    QStringLiteral("prefShowDcaGo") },
+        { TransportBar::Button::GoBoth,  QObject::tr("GO Both (Matrix List)"),     QStringLiteral("prefShowGoBoth") },
+        { TransportBar::Button::Advance, QObject::tr("Advance (vamps and holds)"), QStringLiteral("prefShowAdvance") },
+        { TransportBar::Button::Pause,   QObject::tr("Pause"),                     QStringLiteral("prefShowPause") },
+        { TransportBar::Button::FadeAll, QObject::tr("Fade All"),                  QStringLiteral("prefShowFadeAll") },
+        { TransportBar::Button::Panic,   QObject::tr("Panic"),                     QStringLiteral("prefShowPanic") },
+    };
+    for (const auto &r : rows) {
+        auto *cb = new QCheckBox(r.label, btnBox);
+        cb->setObjectName(r.objName);
+        const auto key = TransportBar::settingsKey(r.b);
+        cb->setChecked(s.value(key, true).toBool());
+        QObject::connect(cb, &QCheckBox::toggled, btnBox, [key, dlg](bool on) {
+            QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi")).setValue(key, on);
+            if (dlg) emit dlg->transportButtonsChanged();
+        });
+        btnLay->addWidget(cb);
+    }
+    auto *hint = new QLabel(QObject::tr(
+        "Hiding a button only removes it from the bar: Space still fires GO and "
+        "Esc still panics, and every shortcut keeps working. GO Both and "
+        "Advance only ever show when they apply."), btnBox);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color:%1;").arg(Theme::tokens().ink60.name()));
+    btnLay->addWidget(hint);
+    outer->addWidget(btnBox);
+    outer->addStretch(1);
+    return page;
+}
+
 QWidget *makeShowModePage(QWidget *parent)
 {
     auto *page  = new QWidget(parent);
@@ -1061,6 +1127,7 @@ PreferencesDialog::PreferencesDialog(audio::AudioEngine *audioEngine,
         { tr("MIDI"),      makeMidiPage(midiInput, pages) },
         { tr("Lighting"),  makeLightingPage(pages) },
         { tr("Theme"),     makeThemePage(this, pages) },
+        { tr("GO buttons"), makeTransportPage(this, pages) },
         { tr("Show Mode"), makeShowModePage(pages) },
         { tr("Command menu"), makeCommandMenuPage(pages) },
     };
