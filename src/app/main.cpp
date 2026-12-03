@@ -246,6 +246,23 @@ int main(int argc, char *argv[])
     parser.addOption(selftestOpt);
     parser.addOption(selftestIdleOpt);
     parser.addOption(tourOpt);
+    // Collaboration test hooks (end-to-end tests drive two quewis): host with
+    // this code (port from QUEWI_COLLAB_PORT, else the default), or join
+    // host:port with --collab-code and --collab-name.
+    QCommandLineOption collabHostOpt(QStringLiteral("collab-host"),
+        QStringLiteral("Host this show on the network with join code <code> (testing)."),
+        QStringLiteral("code"));
+    QCommandLineOption collabJoinOpt(QStringLiteral("collab-join"),
+        QStringLiteral("Join the show hosted at <host:port> (testing; with --collab-code, --collab-name)."),
+        QStringLiteral("host:port"));
+    QCommandLineOption collabCodeOpt(QStringLiteral("collab-code"), QStringLiteral("Join code."),
+                                     QStringLiteral("code"));
+    QCommandLineOption collabNameOpt(QStringLiteral("collab-name"), QStringLiteral("Your name when joining."),
+                                     QStringLiteral("name"));
+    parser.addOption(collabHostOpt);
+    parser.addOption(collabJoinOpt);
+    parser.addOption(collabCodeOpt);
+    parser.addOption(collabNameOpt);
     parser.process(app);
 
     QSettings s(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
@@ -407,6 +424,21 @@ int main(int argc, char *argv[])
 
     if (parser.isSet(selftestOpt)) {
         QTimer::singleShot(200, &app, &QCoreApplication::quit);
+    }
+    if (parser.isSet(collabHostOpt)) {
+        const quint16 port = quint16(qEnvironmentVariableIntValue("QUEWI_COLLAB_PORT"));
+        const QString code = parser.value(collabHostOpt);
+        QTimer::singleShot(0, &w, [&w, port, code] { w.startHosting(port, code); });
+    }
+    if (parser.isSet(collabJoinOpt)) {
+        const QString target = parser.value(collabJoinOpt);
+        const int colon = target.lastIndexOf(QLatin1Char(':'));
+        const QHostAddress addr(colon > 0 ? target.left(colon) : target);
+        const quint16 port = colon > 0 ? quint16(target.mid(colon + 1).toUInt()) : 0;
+        const QString code = parser.value(collabCodeOpt);
+        const QString name = parser.isSet(collabNameOpt) ? parser.value(collabNameOpt)
+                                                         : QStringLiteral("Guest");
+        QTimer::singleShot(0, &w, [&w, addr, port, code, name] { w.joinSession(addr, port, name, code); });
     }
     if (parser.isSet(tourOpt)) {
         const QString dir = parser.value(tourOpt);

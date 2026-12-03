@@ -1,0 +1,425 @@
+// Collaboration: host this show / join a show on the local network
+// (docs/dev/collaboration.md). The MainWindow side: menus, the dialog and
+// panel, feeding the host's state out, and running a guest (its mirror
+// workspace, GO / Panic / Save going to the host, read-only when the host says).
+#include "MainWindow.h"
+
+#include "GoEngine.h"
+#include "audio/AudioCue.h"
+#include "collab/CollabGuest.h"
+#include "collab/CollabHost.h"
+#include "core/CueList.h"
+#include "core/CueListModel.h"
+#include "core/Workspace.h"
+#include "cues/Cue.h"
+#include "ui/CollabDialog.h"
+#include "ui/CollabPanel.h"
+#include "ui/CueListView.h"
+#include "ui/Notifications.h"
+#include "video/VideoCue.h"
+
+#include <QAction>
+#include <QDockWidget>
+#include <QHostInfo>
+#include <QMenu>
+#include <QSettings>
+#include <QStatusBar>
+#include <QSysInfo>
+#include <QTimer>
+#include <QUndoStack>
+
+using namespace quewi;
+
+namespace {
+QString computerName()
+{
+    const QString n = QSysInfo::machineHostName();
+    return n.isEmpty() ? QStringLiteral("quewi") : n;
+}
+} // namespace
+
+void MainWindow::setupCollab(QMenu *toolsMenu)
+{
+    toolsMenu->addSeparator();
+    m_actHost  = toolsMenu->addAction(tr("&Host this show…"), this, &MainWindow::showHostDialog);
+    m_actJoin  = toolsMenu->addAction(tr("&Join a show…"), this, &MainWindow::showJoinDialog);
+    m_actLeave = toolsMenu->addAction(tr("&Leave the session"), this, &MainWindow::leaveCollab);
+    m_actLeave->setEnabled(false);
+
+    m_collabPanel = new ui::CollabPanel(this);
+    m_collabDock = new QDockWidget(tr("Collaboration"), this);
+    m_collabDock->setObjectName(QStringLiteral("collabDock"));
+    m_collabDock->setWidget(m_collabPanel);
+    m_collabDock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    m_collabDock->setFeatures(QDockWidget::DockWidgetMovable
+                              | QDockWidget::DockWidgetFloatable
+                              | QDockWidget::DockWidgetClosable);
+    addDockWidget(Qt::RightDockWidgetArea, m_collabDock);
+    m_collabDock->hide();
+    connect(m_collabPanel, &ui::CollabPanel::leaveRequested, this, &MainWindow::leaveCollab);
+
+    // The host's standby / playing / lock / dirty, to the guests. Cheap: the
+    // host only sends when something changed.
+    m_collabStateTimer = new QTimer(this);
+    m_collabStateTimer->setInterval(150);
+    connect(m_collabStateTimer, &QTimer::timeout, this, &MainWindow::updateCollabState);
+}
+
+QString MainWindow::collabCueLabel(const QUuid &id) const
+{
+    if (id.isNull() || !m_workspace) return {};
+    for (const auto &list : m_workspace->cueLists())
+        for (int r = 0; r < list->cueCount(); ++r)
+            if (auto *c = list->cueAt(r); c && c->id() == id) {
+                const QString num = c->number() == 0.0 ? QString() : QString::number(c->number());
+                const QString name = c->name().isEmpty() ? c->typeName() : c->name();
+                return num.isEmpty() ? name : QStringLiteral("%1 · %2").arg(num, name);
+            }
+    return {};
+}
+
+bool MainWindow::collabGuestJoined() const
+{
+    return m_collabGuest && m_collabGuest->isJoined();
+}
+
+bool MainWindow::collabHosting() const
+{
+    return m_collabHost && m_collabHost->isRunning();
+}
+
+// ── Hosting ─────────────────────────────────────────────────────────────────
+
+bool MainWindow::startHosting(quint16 port, const QString &code)
+{
+    if (collabGuestJoined()) {
+        statusBar()->showMessage(tr("Leave the show you joined before hosting one."), 4000);
+        return false;
+    }
+    ensureCollabHost();
+    if (!code.isEmpty()) m_collabHost->setCode(code);
+    if (!m_collabHost->isRunning()
+        && !m_collabHost->start(m_workspace.get(), computerName(), port)) {
+        statusBar()->showMessage(tr("Couldn't host: %1").arg(m_collabHost->error()), 8000);
+        return false;
+    }
+    if (!code.isEmpty() && m_collabHost->code() != code) m_collabHost->setCode(code);
+    m_collabStateTimer->start();
+    updateCollabState();
+    m_collabPanel->clearHostState();
+    m_collabPanel->setLeaveText(tr("Stop hosting"));
+    m_collabPanel->setSessionLine(tr("Hosting · code %1").arg(m_collabHost->code()));
+    m_collabDock->show();
+    m_actJoin->setEnabled(false);
+    m_actLeave->setEnabled(true);
+    m_actLeave->setText(tr("&Stop hosting"));
+    refreshCollabPeople();
+    if (auto *cue = m_cueListView ? m_cueListView->nextCue() : nullptr)
+        m_collabHost->setHostCue(cue->id());
+    return true;
+}
+
+void MainWindow::ensureCollabHost()
+{
+    if (!m_collabHost) {
+        m_collabHost = std::make_unique<collab::CollabHost>();
+        connect(m_collabHost.get(), &collab::CollabHost::peopleChanged, this, &MainWindow::refreshCollabPeople);
+        connect(m_collabHost.get(), &collab::CollabHost::guestJoined, this, [this](const QString &n) {
+            statusBar()->showMessage(tr("%1 joined the show").arg(n), 4000);
+        });
+        connect(m_collabHost.get(), &collab::CollabHost::guestLeft, this, [this](const QString &n) {
+            statusBar()->showMessage(tr("%1 left the show").arg(n), 4000);
+        });
+        connect(m_collabHost.get(), &collab::CollabHost::editedBy, this, [this](const QString &n) {
+            statusBar()->showMessage(tr("Edited by %1").arg(n), 2000);
+        });
+        // A guest's GO is this computer's GO: same cue, same engine. It skips
+        // the safe key (that's a guard on this keyboard, not on the guest).
+        connect(m_collabHost.get(), &collab::CollabHost::goRequested, this, [this](const QString &n) {
+            onGoRequested();
+            statusBar()->showMessage(tr("GO from %1").arg(n), 2000);
+        });
+        connect(m_collabHost.get(), &collab::CollabHost::panicRequested, this, [this](const QString &n) {
+            if (m_actPanic) m_actPanic->trigger();
+            statusBar()->showMessage(tr("Panic from %1").arg(n), 3000);
+        });
+        connect(m_collabHost.get(), &collab::CollabHost::saveRequested, this, [this](const QString &n) {
+            if (m_currentPath.isEmpty()) {
+                statusBar()->showMessage(tr("%1 asked to save; save the show here first "
+                                            "(it has no file yet)").arg(n), 6000);
+                return;
+            }
+            if (saveTo(m_currentPath)) statusBar()->showMessage(tr("Saved for %1").arg(n), 3000);
+        });
+    }
+}
+
+void MainWindow::showHostDialog()
+{
+    if (collabGuestJoined()) {
+        statusBar()->showMessage(tr("Leave the show you joined before hosting one."), 4000);
+        return;
+    }
+    auto *dlg = new ui::CollabDialog(ui::CollabDialog::Mode::Host, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    m_collabDialog = dlg;
+    dlg->setAllowEdit(m_collabAllowEdit);
+    dlg->setAllowGo(m_collabAllowGo);
+    auto refresh = [this, dlg] {
+        const bool on = collabHosting();
+        dlg->setRunning(on);
+        if (on) {
+            dlg->setCode(m_collabHost->code());
+            QStringList addrs;
+            for (const auto &a : QHostInfo::fromName(QHostInfo::localHostName()).addresses())
+                if (a.protocol() == QAbstractSocket::IPv4Protocol && !a.isLoopback())
+                    addrs << a.toString();
+            dlg->setAddressLine(tr("%1 · %2 · port %3")
+                                    .arg(computerName(),
+                                         addrs.isEmpty() ? tr("no network address") : addrs.join(QStringLiteral(", ")))
+                                    .arg(m_collabHost->port()));
+            dlg->setPeople(m_collabHost->people());
+        }
+    };
+    connect(dlg, &ui::CollabDialog::startRequested, this, [this, refresh, dlg] {
+        dlg->setBusy(true);
+        if (!startHosting(0, {})) dlg->setStatus(tr("Couldn't start: %1").arg(m_collabHost ? m_collabHost->error() : QString()), true);
+        dlg->setBusy(false);
+        refresh();
+    });
+    connect(dlg, &ui::CollabDialog::stopRequested, this, [this, refresh] {
+        leaveCollab();
+        refresh();
+    });
+    connect(dlg, &ui::CollabDialog::allowEditChanged, this, [this](bool on) {
+        m_collabAllowEdit = on;
+        updateCollabState();
+    });
+    connect(dlg, &ui::CollabDialog::allowGoChanged, this, [this](bool on) {
+        m_collabAllowGo = on;
+        updateCollabState();
+    });
+    ensureCollabHost();
+    connect(m_collabHost.get(), &collab::CollabHost::peopleChanged, dlg, refresh);
+    refresh();
+    dlg->show();
+}
+
+void MainWindow::updateCollabState()
+{
+    if (!collabHosting()) return;
+    collab::HostState s;
+    if (auto *cue = m_cueListView ? m_cueListView->nextCue() : nullptr) s.standby = cue->id();
+    s.playing = QList<QUuid>(m_runningCueIds.cbegin(), m_runningCueIds.cend());
+    std::sort(s.playing.begin(), s.playing.end());
+    s.locked = m_showMode;
+    s.allowEdit = m_collabAllowEdit;
+    s.allowGo = m_collabAllowGo;
+    s.dirty = m_workspace && m_workspace->isDirty();
+    s.path = m_currentPath;
+    m_collabHost->setState(s);
+}
+
+void MainWindow::refreshCollabPeople()
+{
+    auto label = [this](const QUuid &id) { return collabCueLabel(id); };
+    if (collabHosting()) m_collabPanel->setPeople(m_collabHost->people(), label);
+    else if (m_collabGuest) m_collabPanel->setPeople(m_collabGuest->people(), label);
+}
+
+// The host opened / closed / made a new show: the guests follow.
+void MainWindow::collabWorkspaceSwapped()
+{
+    if (collabHosting()) {
+        m_collabHost->setWorkspace(m_workspace.get());
+        updateCollabState();
+    }
+}
+
+// ── Joining ─────────────────────────────────────────────────────────────────
+
+void MainWindow::showJoinDialog()
+{
+    if (collabHosting()) {
+        statusBar()->showMessage(tr("Stop hosting before joining another show."), 4000);
+        return;
+    }
+    auto *dlg = new ui::CollabDialog(ui::CollabDialog::Mode::Join, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    m_collabDialog = dlg;
+    QSettings s(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
+    dlg->setMyName(s.value(QStringLiteral("collab/myName"), computerName()).toString());
+
+    if (!m_collabDiscovery) m_collabDiscovery = std::make_unique<collab::CollabDiscovery>();
+    if (!m_collabDiscovery->start())
+        dlg->setStatus(tr("Can't look for shows on this network (port busy); type the host's address."), false);
+    connect(m_collabDiscovery.get(), &collab::CollabDiscovery::hostsChanged, dlg,
+            [this, dlg] { dlg->setHosts(m_collabDiscovery->hosts()); });
+    dlg->setHosts(m_collabDiscovery->hosts());
+    connect(dlg, &QDialog::finished, this, [this] {
+        if (m_collabDiscovery) m_collabDiscovery->stop();
+    });
+    connect(dlg, &ui::CollabDialog::joinRequested, this,
+            [this, dlg](const QString &address, quint16 port, const QString &name, const QString &code) {
+        QSettings st(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
+        st.setValue(QStringLiteral("collab/myName"), name);
+        // Joining replaces the open show with the host's.
+        if (!maybeSaveChanges()) return;
+        QHostAddress addr(address);
+        if (addr.isNull()) {
+            const auto info = QHostInfo::fromName(address);
+            for (const auto &a : info.addresses())
+                if (a.protocol() == QAbstractSocket::IPv4Protocol) { addr = a; break; }
+            if (addr.isNull() && !info.addresses().isEmpty()) addr = info.addresses().first();
+        }
+        if (addr.isNull()) {
+            dlg->setStatus(tr("Can't find %1 on the network.").arg(address), true);
+            return;
+        }
+        dlg->setBusy(true);
+        dlg->setStatus(tr("Connecting…"), false);
+        joinSession(addr, port, name, code);
+    });
+    dlg->show();
+}
+
+void MainWindow::joinSession(const QHostAddress &address, quint16 port,
+                             const QString &name, const QString &code)
+{
+    if (collabHosting()) return;
+    if (!m_collabGuest) {
+        m_collabGuest = std::make_unique<collab::CollabGuest>();
+        connect(m_collabGuest.get(), &collab::CollabGuest::snapshotReady, this, &MainWindow::onGuestSnapshot);
+        connect(m_collabGuest.get(), &collab::CollabGuest::refused, this, [this](const QString &why) {
+            if (m_collabDialog) {
+                m_collabDialog->setBusy(false);
+                m_collabDialog->setStatus(why, true);
+            } else {
+                statusBar()->showMessage(tr("Couldn't join: %1").arg(why), 8000);
+            }
+        });
+        connect(m_collabGuest.get(), &collab::CollabGuest::left, this, &MainWindow::onGuestLeft);
+        connect(m_collabGuest.get(), &collab::CollabGuest::stateChanged, this, [this] {
+            const auto st = m_collabGuest->state();
+            m_hostPlaying = QSet<QUuid>(st.playing.cbegin(), st.playing.cend());
+            const QSet<QUuid> shown = m_runningCueIds | m_hostPlaying;
+            if (m_model) m_model->setRunningCueIds(shown);
+            for (auto &m : m_detachedModels) if (m) m->setRunningCueIds(shown);
+            m_collabPanel->setHostState(st, [this](const QUuid &id) { return collabCueLabel(id); });
+            applyCollabReadOnly();
+            updateTitle();
+        });
+        connect(m_collabGuest.get(), &collab::CollabGuest::peopleChanged, this, &MainWindow::refreshCollabPeople);
+        connect(m_collabGuest.get(), &collab::CollabGuest::notice, this, [this](const QString &t) {
+            statusBar()->showMessage(t, 6000);
+        });
+        connect(m_collabGuest.get(), &collab::CollabGuest::undoReset, this, [this] {
+            statusBar()->showMessage(tr("Someone changed the cue order; your undo history starts again here."), 4000);
+        });
+        // A file the host sent: the cues that use it can load now.
+        connect(m_collabGuest.get(), &collab::CollabGuest::fileArrived, this,
+                [this](const QString &hostPath, const QString &) {
+            if (!m_workspace) return;
+            for (const auto &list : m_workspace->cueLists())
+                for (int r = 0; r < list->cueCount(); ++r)
+                    if (auto *ac = video::VideoCue::audioOf(list->cueAt(r));
+                        ac && ac->filePath() == hostPath)
+                        ac->reloadFile();
+        });
+    }
+    m_collabGuest->connectTo(address, port, name, code);
+}
+
+void MainWindow::onGuestSnapshot()
+{
+    auto ws = m_collabGuest->takeWorkspace();
+    if (!ws) return;
+    const bool first = !m_collabPanel->property("guest").toBool();   // not a resync
+    // Host paths stay in the cues; this maps them to a file here (the same
+    // path if it exists on this computer, else the copy fetched from the host).
+    collab::CollabGuest *guest = m_collabGuest.get();
+    audio::AudioCue::setPathResolver([guest](const QString &p) { return guest->resolve(p); });
+    installWorkspace(std::move(ws));
+    m_currentPath.clear();
+    m_collabGuest->attach(m_workspace.get());
+    m_workspace->undoStack()->clear();
+    m_workspace->markClean();
+    prewarmAudioCues();          // asks the host for the files it'll need
+    m_collabPanel->setProperty("guest", true);
+    m_collabPanel->setLeaveText(tr("Leave"));
+    m_collabPanel->setSessionLine(tr("Joined %1 · %2").arg(m_collabGuest->hostName(), m_workspace->name()));
+    m_collabPanel->setHostState(m_collabGuest->state(), [this](const QUuid &id) { return collabCueLabel(id); });
+    m_collabDock->show();
+    m_actHost->setEnabled(false);
+    m_actJoin->setEnabled(false);
+    m_actLeave->setEnabled(true);
+    m_actLeave->setText(tr("&Leave the session"));
+    refreshCollabPeople();
+    applyCollabReadOnly();
+    updateTitle();
+    if (first && m_collabDialog) m_collabDialog->accept();
+    statusBar()->showMessage(first ? tr("Joined %1").arg(m_collabGuest->hostName())
+                                   : tr("Back in step with the host"), 4000);
+}
+
+void MainWindow::onGuestLeft(const QString &why)
+{
+    audio::AudioCue::setPathResolver({});
+    m_hostPlaying.clear();
+    if (m_model) m_model->setRunningCueIds(m_runningCueIds);
+    m_collabPanel->setProperty("guest", false);
+    m_collabPanel->clearHostState();
+    m_collabDock->hide();
+    m_actHost->setEnabled(true);
+    m_actJoin->setEnabled(true);
+    m_actLeave->setEnabled(false);
+    m_collabReadOnly = false;
+    applyShowMode();
+    // What's on screen is now a copy, not the host's show: keep it, but make
+    // closing it ask.
+    if (m_workspace) m_workspace->markModified();
+    updateTitle();
+    if (m_collabDialog) {
+        m_collabDialog->setBusy(false);
+        if (!why.isEmpty()) m_collabDialog->setStatus(why, true);
+    }
+    statusBar()->showMessage(why.isEmpty()
+        ? tr("Left the show. What's on screen is a copy; save it if you want to keep it.")
+        : tr("Disconnected from the host: %1. What's on screen is a copy.").arg(why), 10000);
+}
+
+void MainWindow::applyCollabReadOnly()
+{
+    const bool ro = collabGuestJoined() && !m_collabGuest->canEdit();
+    if (ro == m_collabReadOnly) return;
+    m_collabReadOnly = ro;
+    applyShowMode();
+}
+
+void MainWindow::leaveCollab()
+{
+    if (collabHosting()) {
+        m_collabHost->stop();
+        m_collabStateTimer->stop();
+        m_collabDock->hide();
+        m_actJoin->setEnabled(true);
+        m_actLeave->setEnabled(false);
+        m_actLeave->setText(tr("&Leave the session"));
+        statusBar()->showMessage(tr("Stopped hosting"), 3000);
+        return;
+    }
+    if (collabGuestJoined()) m_collabGuest->leave();   // → left("") → onGuestLeft
+}
+
+// The cue the operator is on, for the people list.
+void MainWindow::noteCollabSelection()
+{
+    auto *cue = m_cueListView ? m_cueListView->nextCue() : nullptr;
+    const QUuid id = cue ? cue->id() : QUuid();
+    if (collabHosting()) {
+        m_collabHost->setHostCue(id);
+        updateCollabState();
+    } else if (collabGuestJoined()) {
+        m_collabGuest->setMyCue(id);
+    }
+}

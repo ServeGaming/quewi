@@ -51,6 +51,10 @@
 #include "ui/MicRouting.h"
 #include "ui/MixView.h"
 #include "ui/MatrixView.h"
+#include "collab/CollabGuest.h"
+#include "collab/CollabHost.h"
+#include "ui/CollabDialog.h"
+#include "ui/CollabPanel.h"
 #include "osc/EosCueLists.h"
 #include "mix/MixCue.h"
 #include "ui/AudioEditorWindow.h"
@@ -253,6 +257,12 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_actPanic, &QAction::triggered, this, [this] {
         if (m_goEngine) m_goEngine->cancelAll(0.05);
         m_pendingLinkFires.clear();
+        // A guest's Panic also stops the host, when the host lets guests GO.
+        if (collabGuestJoined() && m_collabGuest->canGo()) {
+            m_collabGuest->requestPanic();
+            statusBar()->showMessage(tr("PANIC sent to the host"), 2000);
+            return;
+        }
         statusBar()->showMessage(tr("PANIC: all output stopped"), 2000);
     });
 
@@ -694,8 +704,10 @@ void MainWindow::buildLayout()
     connect(m_activePanel, &ui::ActiveCuesPanel::runningCueIdsChanged,
             this, [this](const QSet<QUuid> &ids) {
                 m_runningCueIds = ids;
-                if (m_model) m_model->setRunningCueIds(ids);
-                for (auto &m : m_detachedModels) if (m) m->setRunningCueIds(ids);
+                // A guest also shows what's playing on the host.
+                const QSet<QUuid> shown = ids | m_hostPlaying;
+                if (m_model) m_model->setRunningCueIds(shown);
+                for (auto &m : m_detachedModels) if (m) m->setRunningCueIds(shown);
             });
     connect(m_activePanel, &ui::ActiveCuesPanel::peakLevelsChanged,
             this, [this](const QHash<QUuid, QPair<float, float>> &peaks) {
@@ -843,6 +855,7 @@ void MainWindow::buildMenus()
     toolsMenu->addAction(tr("&OSC Monitor…"),
                          QKeySequence(QStringLiteral("Ctrl+1")),
                          this, &MainWindow::showOscMonitor);
+    setupCollab(toolsMenu);
     {
         auto *actMenu = toolsMenu->addAction(tr("&Command menu…"), this, &MainWindow::showCommandPalette);
         m_shortcuts->registerAction(QStringLiteral("commandmenu.open"), tr("Command menu (search)"),
@@ -1099,6 +1112,7 @@ void MainWindow::resetWorkspace()
     updateTitle();
     onSelectionChanged();
     wireOscNotifications();
+    collabWorkspaceSwapped();
 }
 
 void MainWindow::rebindModel()
@@ -1172,6 +1186,44 @@ bool MainWindow::loadShowFromPath(const QString &path)
             ui::Notifications::Level::Warn,
             QStringLiteral("Show file"), warn);
     }
+    installWorkspace(std::move(fresh));
+    m_currentPath = path;
+    updateTitle();
+    onSelectionChanged();
+    noteRecentFile(path);
+    prewarmAudioCues();
+    wireOscNotifications();
+    collabWorkspaceSwapped();
+    if (const auto missing = core::missingMedia(m_workspace.get()); missing.count > 0)
+        statusBar()->showMessage(tr("Opened %1 — %n file(s) can't be found on this computer. "
+                                    "Tools → Relink missing files… finds them in a folder.", nullptr,
+                                    int(missing.paths.size())).arg(path), 15000);
+    else
+        statusBar()->showMessage(tr("Opened %1").arg(path), 3000);
+
+    // Preferences → Show Mode → "Enter Show Mode automatically when
+    // opening a show". Honoured here (previously written but never
+    // read). Only auto-enter if not already in Show Mode and a show
+    // actually loaded.
+    {
+        QSettings autoSettings(QStringLiteral("ServeGaming"),
+                               QStringLiteral("quewi"));
+        if (!m_showMode
+            && autoSettings.value(QStringLiteral("showmode/autoEnterOnOpen"),
+                                  false).toBool()) {
+            m_showMode = true;
+            if (m_actShowMode) {
+                QSignalBlocker blocker(m_actShowMode);
+                m_actShowMode->setChecked(true);
+            }
+            applyShowMode();
+        }
+    }
+    return true;
+}
+
+void MainWindow::installWorkspace(std::unique_ptr<core::Workspace> fresh)
+{
     // Stop pending follows / trajectories / voices that point at the outgoing
     // workspace's cues before it's replaced (and freed) — see resetWorkspace().
     if (m_goEngine) m_goEngine->cancelAll(0.0);
@@ -1216,39 +1268,7 @@ bool MainWindow::loadShowFromPath(const QString &path)
     // drag-reorder). Queued so it never mutates the tab bar mid-signal.
     connect(m_workspace.get(), &core::Workspace::cueListsChanged, this,
             [this]{ rebuildListTabs(); }, Qt::QueuedConnection);
-
-    m_currentPath = path;
-    updateTitle();
-    onSelectionChanged();
-    noteRecentFile(path);
-    prewarmAudioCues();
     wireOscNotifications();
-    if (const auto missing = core::missingMedia(m_workspace.get()); missing.count > 0)
-        statusBar()->showMessage(tr("Opened %1 — %n file(s) can't be found on this computer. "
-                                    "Tools → Relink missing files… finds them in a folder.", nullptr,
-                                    int(missing.paths.size())).arg(path), 15000);
-    else
-        statusBar()->showMessage(tr("Opened %1").arg(path), 3000);
-
-    // Preferences → Show Mode → "Enter Show Mode automatically when
-    // opening a show". Honoured here (previously written but never
-    // read). Only auto-enter if not already in Show Mode and a show
-    // actually loaded.
-    {
-        QSettings autoSettings(QStringLiteral("ServeGaming"),
-                               QStringLiteral("quewi"));
-        if (!m_showMode
-            && autoSettings.value(QStringLiteral("showmode/autoEnterOnOpen"),
-                                  false).toBool()) {
-            m_showMode = true;
-            if (m_actShowMode) {
-                QSignalBlocker blocker(m_actShowMode);
-                m_actShowMode->setChecked(true);
-            }
-            applyShowMode();
-        }
-    }
-    return true;
 }
 
 void MainWindow::reportBug()
@@ -1433,6 +1453,12 @@ bool MainWindow::saveTo(const QString &path)
 
 bool MainWindow::saveShow()
 {
+    // A guest's Save saves the show on the host (Save As still makes a copy here).
+    if (collabGuestJoined()) {
+        m_collabGuest->requestSave();
+        statusBar()->showMessage(tr("Asked the host to save"), 3000);
+        return true;
+    }
     if (m_currentPath.isEmpty()) return saveShowAs();
     return saveTo(m_currentPath);
 }
@@ -2416,7 +2442,10 @@ void MainWindow::applyShowMode()
     // Disable everything destructive while in Show Mode. The transport
     // bar (GO / Pause / Fade All / Panic) and the cue list selection
     // remain live so the operator can still drive the show.
-    const bool editable = !m_showMode;
+    // A guest whose host says read-only is locked the same way (but without
+    // the rest of Show Mode: no stage-manager screen, menus stay theirs).
+    const bool editLocked = m_showMode || m_collabReadOnly;
+    const bool editable = !editLocked;
     if (m_inspector) m_inspector->setEnabled(editable);
     if (m_listTabs)  m_listTabs->setEnabled(editable);
 
@@ -2425,10 +2454,10 @@ void MainWindow::applyShowMode()
     // duplicate/delete shortcuts, and the right-click menu — all the
     // routes by which the operator could accidentally clobber the
     // show while pressing GO. See CueListView::setShowModeLocked.
-    if (m_cueListView) m_cueListView->setShowModeLocked(m_showMode);
-    if (m_mixView)     m_mixView->setShowModeLocked(m_showMode);
-    if (m_matrixView)  m_matrixView->setLocked(m_showMode);
-    for (auto &v : m_detachedCueViews) if (v) v->setShowModeLocked(m_showMode);
+    if (m_cueListView) m_cueListView->setShowModeLocked(editLocked);
+    if (m_mixView)     m_mixView->setShowModeLocked(editLocked);
+    if (m_matrixView)  m_matrixView->setLocked(editLocked);
+    for (auto &v : m_detachedCueViews) if (v) v->setShowModeLocked(editLocked);
 
     // Disable the File, Edit, Cue and List menus — AND every action inside
     // them. Disabling only the menu headers left each inner action's shortcut
@@ -2451,10 +2480,13 @@ void MainWindow::applyShowMode()
         }
     }
     for (QAction *h : headers) h->setEnabled(editable);
-    if (m_showMode) {
+    if (editLocked) {
         if (m_showModeLocked.isEmpty()) {
             for (QAction *a : inner) {
                 if (a == m_actShowMode || a == m_actGo || a == m_actPanic) continue;
+                // A read-only guest can still leave and save a copy.
+                if (!m_showMode && (a == m_actLeave || a->text().contains(tr("Save &As"))))
+                    continue;
                 m_showModeLocked.append({QPointer<QAction>(a), a->isEnabled()});
                 a->setEnabled(false);
             }
@@ -2915,6 +2947,7 @@ void MainWindow::onSelectionChanged()
 {
     auto *cue = m_cueListView->nextCue();
     m_transport->setNextCue(cue);
+    noteCollabSelection();
 }
 
 void MainWindow::updateTitle()
@@ -2925,9 +2958,17 @@ void MainWindow::updateTitle()
     const QString fileName = m_currentPath.isEmpty()
         ? tr("Untitled")
         : QFileInfo(m_currentPath).fileName();
-    const QString dirty = m_workspace && m_workspace->isDirty() ? QStringLiteral("*") : QString();
-    setWindowTitle(QStringLiteral("%1%2 — quewi v%3")
-        .arg(fileName, dirty, QStringLiteral(QUEWI_VERSION)));
+    QString dirty = m_workspace && m_workspace->isDirty() ? QStringLiteral("*") : QString();
+    if (collabGuestJoined()) {
+        // The host's show: its name, whose it is, and the host's own dirty flag.
+        dirty = m_collabGuest->state().dirty ? QStringLiteral("*") : QString();
+        setWindowTitle(tr("%1%2 (joined %3) — quewi v%4")
+            .arg(m_workspace ? m_workspace->name() : QString(), dirty,
+                 m_collabGuest->hostName(), QStringLiteral(QUEWI_VERSION)));
+    } else {
+        setWindowTitle(QStringLiteral("%1%2 — quewi v%3")
+            .arg(fileName, dirty, QStringLiteral(QUEWI_VERSION)));
+    }
 
     // Push the OSC remotes their copy of the title so they don't
     // have to poll /quewi/query/showName to keep their badges in
@@ -3413,6 +3454,16 @@ void MainWindow::onGoRequested()
         statusBar()->showMessage(tr("quewi needs a valid trial key. Restart quewi to enter one."), 6000);
         return ;
     }
+    // A guest's GO is the host's GO: the show runs on the host.
+    if (collabGuestJoined()) {
+        if (m_collabGuest->canGo()) {
+            m_collabGuest->requestGo();
+            statusBar()->showMessage(tr("GO sent to the host"), 1500);
+        } else {
+            statusBar()->showMessage(tr("Only the host can GO (the host can allow guests to)."), 3000);
+        }
+        return;
+    }
     auto *cue = m_cueListView->nextCue();
     if (!cue) {
         statusBar()->showMessage(tr("No cue to fire"), 2000);
@@ -3650,6 +3701,18 @@ void MainWindow::closeEvent(QCloseEvent *event)
         clearJournal();
         event->accept();
         return;
+    }
+    // A guest's show lives on the host: closing just leaves (nothing to save
+    // here). Hosting stops with the window.
+    if (collabGuestJoined()) {
+        m_collabGuest->leave();
+        if (m_workspace) m_workspace->markClean();
+    }
+    if (collabHosting()) {
+        // Ask first like any close; only stop hosting if the window really closes.
+        if (!maybeSaveChanges()) { event->ignore(); return; }
+        m_collabHost->stop();
+        if (m_workspace) m_workspace->markClean();
     }
     if (maybeSaveChanges()) {
         // Persist window geometry + dock layout so the next launch
@@ -5078,8 +5141,10 @@ void MainWindow::bindOscListener()
     // port — or a clear failure — loudly. listenUdp() closes any prior socket
     // first, so this is safe to call again to re-bind after a port change.
     QSettings oscSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
-    const quint16 wantPort = quint16(
-        oscSettings.value(QStringLiteral("osc/udpPort"), 53535).toUInt());
+    // QUEWI_OSC_PORT: test copies (several on one computer) each get their own.
+    const quint16 wantPort = qEnvironmentVariableIsSet("QUEWI_OSC_PORT")
+        ? quint16(qEnvironmentVariableIntValue("QUEWI_OSC_PORT"))
+        : quint16(oscSettings.value(QStringLiteral("osc/udpPort"), 53535).toUInt());
     const QList<quint16> candidates{ wantPort, 53000, 9000, 8010 };
     bool bound = false;
     for (quint16 p : candidates)

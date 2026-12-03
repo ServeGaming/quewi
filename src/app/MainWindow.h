@@ -12,6 +12,7 @@
 #include <QSet>
 #include <QString>
 #include <QUuid>
+#include <QHostAddress>
 #include <memory>
 #include <vector>
 
@@ -39,6 +40,8 @@ namespace quewi::audio { class AudioEngine; class AudioCue; }
 namespace quewi::lighting { class LightingEngine; }
 namespace quewi::video { class VideoEngine; class VideoCue; }
 namespace quewi::midi  { class MidiEngine; class MidiInputEngine; }
+namespace quewi::collab { class CollabHost; class CollabGuest; class CollabDiscovery; }
+namespace quewi::ui   { class CollabDialog; class CollabPanel; }
 
 namespace quewi {
 
@@ -50,6 +53,12 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
+
+    // Collaboration (MainWindowCollab.cpp). Public for the --collab-host /
+    // --collab-join test flags. code "" = a random one.
+    bool startHosting(quint16 port, const QString &code);
+    void joinSession(const QHostAddress &address, quint16 port,
+                     const QString &name, const QString &code);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -256,6 +265,36 @@ private:
     void registerOscApiV5();
     // The Matrix List's remote queries (MainWindowMatrix.cpp).
     void registerOscMatrix();
+    // Collaboration (MainWindowCollab.cpp).
+    void setupCollab(QMenu *toolsMenu);
+    void ensureCollabHost();
+    void showHostDialog();
+    void showJoinDialog();
+    void leaveCollab();
+    void onGuestSnapshot();
+    void onGuestLeft(const QString &why);
+    void collabWorkspaceSwapped();
+    void updateCollabState();
+    void refreshCollabPeople();
+    void applyCollabReadOnly();
+    void noteCollabSelection();
+    QString collabCueLabel(const QUuid &id) const;
+    bool collabGuestJoined() const;
+    bool collabHosting() const;
+    // Swap in a workspace (opened, or a host's snapshot) and rewire the views.
+    void installWorkspace(std::unique_ptr<core::Workspace> fresh);
+    std::unique_ptr<collab::CollabHost>      m_collabHost;
+    std::unique_ptr<collab::CollabGuest>     m_collabGuest;
+    std::unique_ptr<collab::CollabDiscovery> m_collabDiscovery;
+    QPointer<ui::CollabDialog> m_collabDialog;
+    ui::CollabPanel *m_collabPanel = nullptr;
+    QDockWidget     *m_collabDock = nullptr;
+    QTimer          *m_collabStateTimer = nullptr;
+    QAction *m_actHost = nullptr, *m_actJoin = nullptr, *m_actLeave = nullptr;
+    bool m_collabReadOnly = false;     // a guest whose host says read-only
+    bool m_collabAllowEdit = true;     // host's toggles
+    bool m_collabAllowGo = false;
+    QSet<QUuid> m_hostPlaying;         // guest: what the host says is playing
     // Recording lighting triggers from the desk while a cue plays for real,
     // for remotes: /quewi/cue/<n>/triggers/record start|stop|keep|discard.
     void registerOscRecord();
