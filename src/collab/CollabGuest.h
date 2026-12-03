@@ -67,6 +67,7 @@ public:
     core::Workspace *workspace() const { return m_ws; }
 
     QString hostName() const { return m_hostName; }
+    QString showName() const { return m_showName; }
     HostState state() const { return m_state; }
     QVector<Person> people() const { return m_people; }
     QUuid myId() const { return m_myId; }
@@ -74,6 +75,10 @@ public:
     // Edits allowed right now (joined, host allows, host not locked).
     bool canEdit() const;
     bool canGo() const;
+
+    // Tests: pretend host paths never exist on this machine (host and guest
+    // share a disk in a one-process test), so resolve() goes to the cache.
+    void setUseLocalFiles(bool on) { m_useLocal = on; }
 
     void setMyCue(const QUuid &cue);    // presence
     void requestGo();
@@ -107,14 +112,18 @@ private:
     void send(const QJsonObject &msg);
     void loadSnapshot(const QJsonObject &snap);
     void onMirrorOps(const QJsonArray &ops);
+    void finish(const QString &why);   // emits left() once per connection
 
     QTcpSocket *m_sock = nullptr;
     Protocol::Decoder m_dec;
     QString m_myName, m_code;
     bool m_joined = false;
     bool m_leaving = false;
+    bool m_useLocal = true;
     QUuid m_myId;
-    QString m_hostName;
+    QString m_hostName, m_showName;
+    QString m_byeWhy;                          // the host's reason, if it said goodbye
+    bool m_leftEmitted = true;                 // no connection yet
     HostState m_state;
     QVector<Person> m_people;
     std::unique_ptr<core::Workspace> m_pendingWs;

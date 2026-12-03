@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <deque>
 #include <optional>
 
 class QIODevice;
@@ -44,7 +45,9 @@ public:
     std::optional<Frame> next();
     QString error() const { return m_error; }
 private:
+    bool fail(const QString &why);
     QByteArray m_buf;
+    std::deque<Frame> m_frames;
     QString    m_error;
     bool       m_broken = false;
 };

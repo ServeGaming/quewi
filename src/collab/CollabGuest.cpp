@@ -1,12 +1,448 @@
-// Implemented separately. Constructor/destructor stubs only, so quewi_collab
-// links (moc references them) until the real implementation replaces this file.
 #include "collab/CollabGuest.h"
 
+#include "collab/WorkspaceJson.h"
+#include "collab/WorkspaceMirror.h"
 #include "core/Workspace.h"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QStandardPaths>
+#include <QTcpSocket>
+#include <QTimer>
+#include <QUdpSocket>
+
+#include <algorithm>
+
 namespace quewi::collab {
-CollabDiscovery::CollabDiscovery(QObject *parent) : QObject(parent) {}
+
+namespace {
+
+QString S(const char *s) { return QString::fromLatin1(s); }
+
+qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+
+QString hostKey(const QHostAddress &a, quint16 port)
+{
+    return QStringLiteral("%1:%2").arg(a.toString()).arg(port);
+}
+
+} // namespace
+
+// ── CollabDiscovery ─────────────────────────────────────────────────────
+
+CollabDiscovery::CollabDiscovery(QObject *parent)
+    : QObject(parent)
+{
+    m_prune = new QTimer(this);
+    m_prune->setInterval(1000);
+    connect(m_prune, &QTimer::timeout, this, &CollabDiscovery::prune);
+}
+
 CollabDiscovery::~CollabDiscovery() = default;
-CollabGuest::CollabGuest(QObject *parent) : QObject(parent) {}
-CollabGuest::~CollabGuest() = default;
+
+bool CollabDiscovery::start(quint16 beaconPort)
+{
+    stop();
+    auto *sock = new QUdpSocket(this);
+    // Shared: other quewi instances on this machine listen too.
+    if (!sock->bind(QHostAddress::AnyIPv4, beaconPort,
+                    QAbstractSocket::ShareAddress | QAbstractSocket::ReuseAddressHint)) {
+        delete sock;
+        return false;
+    }
+    m_sock = sock;
+    connect(m_sock, &QUdpSocket::readyRead, this, &CollabDiscovery::onReadyRead);
+    m_prune->start();
+    return true;
+}
+
+void CollabDiscovery::stop()
+{
+    m_prune->stop();
+    delete m_sock;
+    m_sock = nullptr;
+    if (!m_hosts.isEmpty()) {
+        m_hosts.clear();
+        emit hostsChanged();
+    }
+}
+
+QVector<CollabDiscovery::Host> CollabDiscovery::hosts() const
+{
+    QVector<Host> out;
+    const qint64 now = nowMs();
+    for (const Host &h : m_hosts)
+        if (now - h.lastSeenMs <= Protocol::kHostStaleMs) out.append(h);
+    std::sort(out.begin(), out.end(), [](const Host &a, const Host &b) {
+        const int c = a.name.compare(b.name, Qt::CaseInsensitive);
+        return c != 0 ? c < 0 : a.port < b.port;
+    });
+    return out;
+}
+
+void CollabDiscovery::onReadyRead()
+{
+    bool changed = false;
+    while (m_sock && m_sock->hasPendingDatagrams()) {
+        QByteArray data;
+        data.resize(int(m_sock->pendingDatagramSize()));
+        QHostAddress from;
+        m_sock->readDatagram(data.data(), data.size(), &from);
+        const auto b = Protocol::parseBeacon(data);
+        if (!b) continue;
+
+        bool ok = false;
+        const quint32 v4 = from.toIPv4Address(&ok);
+        const QHostAddress addr = ok ? QHostAddress(v4) : from;
+
+        const QString key = hostKey(addr, b->port);
+        auto it = m_hosts.find(key);
+        if (it == m_hosts.end()) {
+            m_hosts.insert(key, Host{ b->name, b->show, addr, b->port, nowMs() });
+            changed = true;
+        } else {
+            if (it->name != b->name || it->show != b->show) changed = true;
+            it->name = b->name;
+            it->show = b->show;
+            it->lastSeenMs = nowMs();
+        }
+    }
+    if (changed) emit hostsChanged();
+}
+
+void CollabDiscovery::prune()
+{
+    const qint64 now = nowMs();
+    bool changed = false;
+    for (auto it = m_hosts.begin(); it != m_hosts.end();) {
+        if (now - it->lastSeenMs > Protocol::kHostStaleMs) {
+            it = m_hosts.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (changed) emit hostsChanged();
+}
+
+// ── CollabGuest ─────────────────────────────────────────────────────────
+
+CollabGuest::CollabGuest(QObject *parent)
+    : QObject(parent)
+{
+}
+
+CollabGuest::~CollabGuest()
+{
+    if (m_sock) {
+        m_sock->disconnect(this);
+        if (m_sock->state() == QAbstractSocket::ConnectedState) {
+            m_sock->write(Protocol::encodeJson({ { S("op"), S("bye") } }));
+            m_sock->flush();
+        }
+        delete m_sock;
+        m_sock = nullptr;
+    }
+    qDeleteAll(m_incoming);
+}
+
+void CollabGuest::connectTo(const QHostAddress &address, quint16 port,
+                            const QString &myName, const QString &code)
+{
+    if (m_sock) {
+        m_sock->disconnect(this);
+        m_sock->abort();
+        m_sock->deleteLater();
+        m_sock = nullptr;
+    }
+    qDeleteAll(m_incoming);
+    m_incoming.clear();
+    m_requested.clear();
+    delete m_mirror;
+    m_mirror = nullptr;
+    m_dec = Protocol::Decoder();
+    m_joined = false;
+    m_leaving = false;
+    m_leftEmitted = false;
+    m_byeWhy.clear();
+    m_myName = myName;
+    m_code = code;
+
+    m_sock = new QTcpSocket(this);
+    connect(m_sock, &QTcpSocket::connected, this, &CollabGuest::onConnected);
+    connect(m_sock, &QTcpSocket::readyRead, this, &CollabGuest::onReadyRead);
+    connect(m_sock, &QTcpSocket::disconnected, this, &CollabGuest::onDisconnected);
+    connect(m_sock, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError e) {
+        // A close by the host also lands here; onDisconnected words that one.
+        if (e == QAbstractSocket::RemoteHostClosedError || m_leftEmitted || m_joined) return;
+        finish(tr("Couldn't connect: %1").arg(m_sock ? m_sock->errorString() : QString()));
+    });
+    m_sock->connectToHost(address, port);
+}
+
+void CollabGuest::onConnected()
+{
+    send({ { S("op"), S("hello") },
+           { S("name"), m_myName },
+           { S("code"), m_code },
+           { S("protocol"), Protocol::kVersion },
+           { S("appVersion"), QCoreApplication::applicationVersion() } });
+}
+
+void CollabGuest::finish(const QString &why)
+{
+    if (m_leftEmitted) return;
+    m_leftEmitted = true;
+    m_joined = false;
+    if (m_mirror) m_mirror->setMuted(true);    // nothing from a dead session goes anywhere
+    emit left(why);
+}
+
+void CollabGuest::leave()
+{
+    if (!m_sock) { finish(QString()); return; }
+    m_leaving = true;
+    QTcpSocket *sock = m_sock;
+    m_sock = nullptr;
+    sock->disconnect(this);
+    if (sock->state() == QAbstractSocket::ConnectedState) {
+        if (m_mirror) m_mirror->flush();
+        sock->write(Protocol::encodeJson({ { S("op"), S("bye") } }));
+        sock->flush();
+        sock->disconnectFromHost();
+    }
+    if (sock->state() == QAbstractSocket::UnconnectedState) sock->deleteLater();
+    else connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+    finish(QString());
+}
+
+void CollabGuest::onDisconnected()
+{
+    if (m_leaving) return;
+    finish(m_byeWhy.isEmpty() ? tr("Disconnected from the host.") : m_byeWhy);
+}
+
+void CollabGuest::send(const QJsonObject &msg)
+{
+    if (!m_sock || m_sock->state() != QAbstractSocket::ConnectedState) return;
+    m_sock->write(Protocol::encodeJson(msg));
+}
+
+bool CollabGuest::canEdit() const { return m_joined && m_state.allowEdit && !m_state.locked; }
+bool CollabGuest::canGo() const { return m_joined && m_state.allowGo; }
+
+void CollabGuest::setMyCue(const QUuid &cue)
+{
+    if (!m_joined) return;
+    send({ { S("op"), S("presence") },
+           { S("cue"), cue.isNull() ? QJsonValue(QJsonValue::Null) : QJsonValue(cue.toString()) } });
+}
+
+void CollabGuest::requestGo()    { if (m_joined) send({ { S("op"), S("go") } }); }
+void CollabGuest::requestPanic() { if (m_joined) send({ { S("op"), S("panic") } }); }
+void CollabGuest::requestSave()  { if (m_joined) send({ { S("op"), S("save") } }); }
+
+// ── incoming ────────────────────────────────────────────────────────────
+
+void CollabGuest::onReadyRead()
+{
+    QTcpSocket *sock = m_sock;
+    if (!sock) return;
+    const bool ok = m_dec.feed(sock->readAll());
+    while (auto f = m_dec.next()) {
+        if (f->kind == Protocol::Frame::FileChunk) handleChunk(f->json, f->data);
+        else                                      handle(f->json);
+        if (m_sock != sock) return;       // a handler ended the session
+    }
+    if (!ok) {
+        sock->disconnect(this);
+        sock->abort();
+        finish(tr("The host sent data quewi couldn't read."));
+    }
+}
+
+void CollabGuest::loadSnapshot(const QJsonObject &snap)
+{
+    auto ws = std::make_unique<core::Workspace>();
+    if (!WorkspaceJson::fromJson(snap, *ws)) {
+        emit notice(tr("The host's show couldn't be read."));
+        return;
+    }
+    // The workspace being replaced may be torn down by whoever handles the
+    // signal; whatever its mirror sees then isn't an edit.
+    if (m_mirror) m_mirror->setMuted(true);
+    m_pendingWs = std::move(ws);
+    emit snapshotReady();
+}
+
+void CollabGuest::handle(const QJsonObject &msg)
+{
+    const QString op = msg.value(S("op")).toString();
+
+    if (op == QLatin1String("welcome")) {
+        m_myId = QUuid(msg.value(S("guestId")).toString());
+        m_hostName = msg.value(S("hostName")).toString();
+        m_showName = msg.value(S("showName")).toString();
+        m_state = HostState::fromJson(msg.value(S("state")).toObject());
+        m_joined = true;
+        auto readPeople = [&](const QJsonArray &arr) {
+            QVector<Person> out;
+            for (const auto &v : arr) {
+                const auto o = v.toObject();
+                out.append({ QUuid(o.value(S("id")).toString()), o.value(S("name")).toString(),
+                             QUuid(o.value(S("cue")).toString()), o.value(S("host")).toBool() });
+            }
+            return out;
+        };
+        m_people = readPeople(msg.value(S("people")).toArray());
+        emit stateChanged();
+        emit peopleChanged();
+        loadSnapshot(msg.value(S("snapshot")).toObject());
+    } else if (op == QLatin1String("refused")) {
+        const QString why = msg.value(S("why")).toString();
+        emit refused(why);
+        if (m_sock) {
+            m_sock->disconnect(this);
+            m_sock->abort();
+        }
+        finish(why);
+    } else if (op == QLatin1String("resync")) {
+        loadSnapshot(msg.value(S("snapshot")).toObject());
+    } else if (op == QLatin1String("ops")) {
+        const QJsonArray ops = msg.value(S("ops")).toArray();
+        if (m_pendingWs) {
+            // A snapshot nobody has taken yet: keep it current.
+            WorkspaceMirror tmp(m_pendingWs.get());
+            tmp.applyOps(ops, false);
+        } else if (m_mirror) {
+            // ok=false is not fatal here: an echo of our own edit can name a
+            // cue the same batch removed later.
+            const auto r = m_mirror->applyOps(ops, false);
+            if (r.structural && m_ws) {
+                m_ws->undoStack()->clear();
+                emit undoReset();
+            }
+        }
+    } else if (op == QLatin1String("state")) {
+        const auto s = HostState::fromJson(msg.value(S("state")).toObject());
+        if (!(s == m_state)) {
+            m_state = s;
+            emit stateChanged();
+        }
+    } else if (op == QLatin1String("people")) {
+        QVector<Person> out;
+        for (const auto &v : msg.value(S("people")).toArray()) {
+            const auto o = v.toObject();
+            out.append({ QUuid(o.value(S("id")).toString()), o.value(S("name")).toString(),
+                         QUuid(o.value(S("cue")).toString()), o.value(S("host")).toBool() });
+        }
+        m_people = out;
+        emit peopleChanged();
+    } else if (op == QLatin1String("notice")) {
+        emit notice(msg.value(S("text")).toString());
+    } else if (op == QLatin1String("fileMissing")) {
+        emit notice(tr("The host doesn't have the file %1.")
+                        .arg(QFileInfo(msg.value(S("path")).toString()).fileName()));
+    } else if (op == QLatin1String("bye")) {
+        m_byeWhy = msg.value(S("why")).toString();
+    }
+}
+
+void CollabGuest::onMirrorOps(const QJsonArray &ops)
+{
+    if (canEdit()) {
+        send({ { S("op"), S("ops") }, { S("ops"), ops } });
+    } else {
+        // Not sent: the host would refuse. Put the guest's copy back in step.
+        emit notice(tr("Editing is off — the host's show is locked or read-only."));
+        send({ { S("op"), S("resyncReq") } });
+    }
+}
+
+std::unique_ptr<core::Workspace> CollabGuest::takeWorkspace()
+{
+    return std::move(m_pendingWs);
+}
+
+void CollabGuest::attach(core::Workspace *ws)
+{
+    delete m_mirror;
+    m_mirror = nullptr;
+    m_ws = ws;
+    if (!ws) return;
+    m_mirror = new WorkspaceMirror(ws, this);
+    connect(m_mirror, &WorkspaceMirror::opsReady, this, &CollabGuest::onMirrorOps);
+    if (m_leftEmitted) m_mirror->setMuted(true);
+}
+
+// ── files ───────────────────────────────────────────────────────────────
+
+QString CollabGuest::cachePathFor(const QString &hostPath)
+{
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash(hostPath.toUtf8(), QCryptographicHash::Sha1).toHex());
+    return QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+           + QStringLiteral("/collab/") + hash + QLatin1Char('/') + QFileInfo(hostPath).fileName();
+}
+
+QString CollabGuest::resolve(const QString &hostPath)
+{
+    if (hostPath.isEmpty()) return {};
+    if (m_useLocal && QFileInfo::exists(hostPath)) return hostPath;
+    const QString cached = cachePathFor(hostPath);
+    if (QFileInfo::exists(cached)) return cached;      // only ever renamed into place when complete
+    if (m_joined && !m_requested.contains(hostPath)) {
+        m_requested.insert(hostPath);
+        send({ { S("op"), S("fileReq") }, { S("path"), hostPath } });
+    }
+    return {};
+}
+
+void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes)
+{
+    const QString path = header.value(S("path")).toString();
+    const qint64 offset = qint64(header.value(S("offset")).toDouble());
+    const qint64 total = qint64(header.value(S("total")).toDouble());
+    if (path.isEmpty() || !m_requested.contains(path)) return;     // never asked for it
+
+    const QString finalPath = cachePathFor(path);
+    QFile *f = m_incoming.value(path, nullptr);
+    if (!f) {
+        if (offset != 0) return;
+        QDir().mkpath(QFileInfo(finalPath).absolutePath());
+        f = new QFile(finalPath + QStringLiteral(".part"));
+        if (!f->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            emit notice(tr("Couldn't save %1: %2").arg(QFileInfo(path).fileName(), f->errorString()));
+            delete f;
+            return;
+        }
+        m_incoming.insert(path, f);
+    }
+    if (offset != f->size() || f->write(bytes) != bytes.size()) {
+        emit notice(tr("Receiving %1 failed.").arg(QFileInfo(path).fileName()));
+        f->remove();
+        delete m_incoming.take(path);
+        m_requested.remove(path);
+        return;
+    }
+    if (offset + bytes.size() >= total) {
+        f->close();
+        QFile::remove(finalPath);
+        if (f->rename(finalPath)) {
+            delete m_incoming.take(path);
+            emit fileArrived(path, finalPath);
+        } else {
+            f->remove();
+            delete m_incoming.take(path);
+            m_requested.remove(path);
+            emit notice(tr("Couldn't save %1.").arg(QFileInfo(path).fileName()));
+        }
+    }
+}
+
 } // namespace quewi::collab

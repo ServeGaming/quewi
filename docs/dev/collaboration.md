@@ -70,13 +70,15 @@ batch can't apply (unknown id, edits not allowed). The guest replaces its mirror
 
 Guest → host: `hello {name, code, protocol: 1, appVersion}`, `ops {ops: [...]}`,
 `presence {cue}` (cue id or null), `go`, `panic`, `save`, `fileReq {path}`,
-`bye`.
+`resyncReq` (the guest dropped its own edits because editing is off, or it
+drifted: please send a fresh snapshot), `bye`.
 
 Host → guest: `welcome {guestId, hostName, showName, snapshot, state, people}`,
 `refused {why}` (bad code / protocol / full; then close), `ops {ops, by}`,
 `resync {snapshot}`, `state {standby, playing: [ids], locked, allowEdit,
 allowGo, dirty, path}`, `people {people: [{id, name, cue, host}]}`,
-`notice {text}`, `fileMissing {path}`. File data uses kind 1 frames with header
+`notice {text}`, `fileMissing {path}`, `bye {why}` (the host stopped sharing or
+removed this guest; then it closes). File data uses kind 1 frames with header
 `{path, offset, total}`, 256 KiB per chunk.
 
 Beacon (UDP broadcast to 53561 every 1 s, plain JSON):
