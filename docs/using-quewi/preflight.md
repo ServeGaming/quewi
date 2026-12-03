@@ -19,7 +19,7 @@ common failure modes:
 | **Audio** | File path exists on disk | Error |
 | **Audio** | File can be decoded by Qt Multimedia / FFmpeg | Error |
 | **Audio** | Output device exists / is connected | Error |
-| **Audio** | Speaker patch (if object-audio enabled) is non-empty | Error |
+| **Audio** | Speaker patch (if object-audio enabled) is non-empty *(parked: object audio is off in this version)* | Error |
 | **Video / Image** | File path exists on disk | Error |
 | **Video** | Screen index < number of attached displays | Warning |
 | **Light** | Universe is patched to an output | Error |

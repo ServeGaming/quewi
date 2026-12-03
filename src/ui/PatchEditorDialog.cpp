@@ -1,6 +1,8 @@
 #include "ui/PatchEditorDialog.h"
 #include "ui/Theme.h"
 
+#include "core/Features.h"
+
 #include <QAudioDevice>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -38,6 +40,8 @@ PatchEditorDialog::PatchEditorDialog(core::PatchManager *manager, QWidget *paren
                      Category::MidiPort,    Category::DmxUniverse,
                      Category::VideoSurface, Category::SpeakerArray})
     {
+        // Speaker Arrays is parked with object audio (core/Features.h).
+        if (cat == Category::SpeakerArray && !features::kObjectAudio) continue;
         m_tabs->addTab(buildTab(cat), core::PatchManager::categoryLabel(cat));
     }
     root->addWidget(m_tabs, 1);

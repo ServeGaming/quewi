@@ -2,6 +2,7 @@
 
 #include "GoEngine.h"
 #include "License.h"
+#include "core/Features.h"
 #include "UpdateChecker.h"
 #include "UpdateInstaller.h"
 
@@ -882,8 +883,10 @@ void MainWindow::buildMenus()
     toolsMenu->addAction(tr("&Patch Editor…"),
                          QKeySequence(QStringLiteral("Ctrl+Shift+P")),
                          this, &MainWindow::showPatchEditor);
-    toolsMenu->addAction(tr("&Speaker Patch…"),
-                         this, &MainWindow::showSpeakerPatch);
+    if constexpr (features::kObjectAudio) {   // parked, see core/Features.h
+        toolsMenu->addAction(tr("&Speaker Patch…"),
+                             this, &MainWindow::showSpeakerPatch);
+    }
     toolsMenu->addAction(tr("Pro&jection Mapping…"),
                          this, &MainWindow::showProjectionMapping);
     toolsMenu->addAction(tr("S&cript follower…"),

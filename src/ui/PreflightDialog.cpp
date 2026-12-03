@@ -5,6 +5,7 @@
 #include "audio/AudioFile.h"
 #include "audio/SpeakerPatch.h"
 #include "core/CueList.h"
+#include "core/Features.h"
 #include "core/PatchManager.h"
 #include "core/ScriptModel.h"
 #include "core/Workspace.h"
@@ -105,7 +106,8 @@ QList<Issue> walk(core::Workspace *ws)
                     out.append({Issue::Error, label, QObject::tr("audio: decode failed — %1").arg(file->errorString())});
                 }
                 // Object-audio cue must resolve to a real speaker patch.
-                if (ac->objectAudioEnabled() && ws && ws->patches()) {
+                if (features::kObjectAudio && ac->objectAudioEnabled()
+                    && ws && ws->patches()) {
                     const auto speakers = audio::readSpeakers(ws->patches(),
                                                               ac->speakerPatchId());
                     if (speakers.isEmpty()) {

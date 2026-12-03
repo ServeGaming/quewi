@@ -18,8 +18,7 @@ Top to bottom:
    Pair a cue with a DCA cue and firing either one fires both.
 3. **Type-specific section** — collapsible group, content depends
    on the cue type. For audio: file picker, gain slider, fade
-   in/out, trim, pan, loop, output device, output matrix, object
-   audio. For light: universe + channel grid. For video:
+   in/out, trim, pan, loop, output device, output matrix. For light: universe + channel grid. For video:
    geometry + opacity + screen index. For OSC: address + args.
    And so on.
 
@@ -31,7 +30,7 @@ float it on a second monitor.
 
 ### Tearing off a section
 
-Each type-specific section (Audio, Object Audio, Fade, Light, Visual, a
+Each type-specific section (Audio, Fade, Light, Visual, a
 video's Sound, OSC, MIDI, MSC, Group, Wait…) can be pulled out on its own. **Grab the section's
 title and drag it out.** It becomes a floating window you can drop anywhere,
 including another monitor. Close that window and the section docks back

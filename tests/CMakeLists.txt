@@ -40,6 +40,8 @@ if(WIN32)
 endif()
 quewi_add_test(vbap         Qt6::Test quewi_audio)
 quewi_add_test(trajectory   Qt6::Test quewi_audio)
+# Parked object audio (core/Features.h): its saved settings survive a round trip.
+quewi_add_test(object_audio_parked Qt6::Test quewi_audio)
 quewi_add_test(artnet       Qt6::Test Qt6::Network quewi_lighting)
 quewi_add_test(x32_value    Qt6::Test quewi_mix)
 quewi_add_test(console_link Qt6::Test quewi_mix)

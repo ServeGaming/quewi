@@ -44,6 +44,10 @@ signal and splatters it across the configured outputs.
 
 ## Object audio (spatial)
 
+> Object audio is switched off in this version while we decide its future:
+> cues with it on play as normal stereo cues, and their settings stay saved
+> in the show.
+
 For cues with **Object Audio** enabled, quewi uses VBAP
 (Vector-Base Amplitude Panning) to position the source in 3D
 space and render it across the configured speaker array.

@@ -8,6 +8,7 @@
 #include "audio/SpeakerPatch.h"
 #include "audio/Vbap.h"
 #include "core/CueList.h"
+#include "core/Features.h"
 #include "core/LightingDesk.h"
 #include "core/PatchManager.h"
 #include "core/Workspace.h"
@@ -312,9 +313,13 @@ quint64 GoEngine::fireSound(audio::AudioCue *audioCue, const AudioRoute &route,
         p.gainDb        += route.gainOffsetDb;
         p.mirrorDeviceId = route.mirrorDeviceId;
         p.mirrorGainDb   = route.mirrorGainOffsetDb;
+        // Object audio is parked (core/Features.h): with the switch off,
+        // every cue plays as a normal stereo cue, whatever its saved flag.
+        const bool objectAudio = features::kObjectAudio
+                                 && audioCue->objectAudioEnabled();
         // Per-output sends (dB → linear). Object-audio cues
         // don't use this path — channelGains owns routing.
-        if (!audioCue->objectAudioEnabled()
+        if (!objectAudio
             && !audioCue->outputGainsDb().isEmpty())
         {
             QList<float> linear;
@@ -331,7 +336,7 @@ quint64 GoEngine::fireSound(audio::AudioCue *audioCue, const AudioRoute &route,
         // the cue still plays — better than silence.
         QList<audio::Speaker> trajSpeakers;
         int                   trajOutChans = 0;
-        if (audioCue->objectAudioEnabled() && m_workspace) {
+        if (objectAudio && m_workspace) {
             const auto speakers = audio::readSpeakers(
                 m_workspace->patches(), audioCue->speakerPatchId());
             const int outChans = m_audio->outputChannelCount(p.outputDeviceId);
@@ -372,7 +377,7 @@ quint64 GoEngine::fireSound(audio::AudioCue *audioCue, const AudioRoute &route,
         if (vid != 0 && !audioCue->lightTriggers().empty())
             startTriggers(audioCue, owner, vid, 0);
         if (vid != 0
-            && audioCue->objectAudioEnabled()
+            && objectAudio
             && !audioCue->trajectory().isEmpty()
             && !trajSpeakers.isEmpty()
             && trajOutChans > 0)

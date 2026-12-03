@@ -7,6 +7,7 @@
 #include "audio/AudioFile.h"
 #include "audio/AudioTrajectory.h"
 #include "core/CueList.h"
+#include "core/Features.h"
 #include "core/UndoCommands.h"
 #include "core/Workspace.h"
 #include "cues/Cue.h"
@@ -740,6 +741,10 @@ Inspector::Inspector(QWidget *parent)
     objVBox->addWidget(m_trajGroup);
 
     audioOuter->addWidget(m_objAudioGroup);
+    // Parked (core/Features.h): still built so it compiles, never shown.
+    // Nothing else shows it unless it was torn off, and it can't be until
+    // it's shown here.
+    m_objAudioGroup->setVisible(features::kObjectAudio);
 
     outer->addWidget(m_audioGroup);
 
