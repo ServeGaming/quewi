@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased (next version)
+## 1.3.4 (2026-12-03)
 
 ### New
 

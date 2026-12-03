@@ -20,11 +20,23 @@ struct Highlight { const char *title; const char *body; };
 // Curated highlights for this release. Written to read like a person wrote
 // them — specific, second-person, no filler. Update this list each release.
 //
+// 1.3.4: collaboration; QLab import; OSC replies from the listening port.
 // 1.3.3: GO waits for a loading track; TheatreMix import; key box. 1.3.2: the vamps audit fixes. 1.3.1: vamp edits reach a playing song;
 // relink missing files. Then 1.3.0
 // (vamps and Advance; trial keys), 1.2.0, 1.1.0, 1.0.3, 1.0.2 and 1.0.1, for
 // anyone installing this by hand from an older version.
 const Highlight kHighlights[] = {
+    { "Work on the show together",
+      "During tech, one computer hosts the show (Tools, Host this show) and others "
+      "join it with a 6-digit code. Every edit appears on everyone's screen straight "
+      "away; the host runs GO and saves. Show Mode makes guests read-only." },
+    { "Import a QLab workspace",
+      "File, Import QLab workspace turns a .qlab5 into a quewi show: cue lists, "
+      "numbers, names, waits, audio with trims and levels, groups, fades and more. "
+      "Anything quewi can't do comes in as a memo saying what it was." },
+    { "OSC remotes hear back",
+      "Replies and updates now come from quewi's OSC port, so iPad remotes that "
+      "only listen to that port see what's going on, not just GO." },
     { "GO never skips a track",
       "Press GO on a sound that's still loading and it now plays the moment it's "
       "ready, instead of saying \"still decoding\" and moving on." },
