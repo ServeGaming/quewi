@@ -45,6 +45,12 @@ public:
     void clearHostState();
     bool isReadOnly() const { return m_readOnly; }
 
+    // Who plays what, in one line: "Sound: Brave Otter · Video: this computer
+    // · Control: this computer". Shown to host and guests alike; it wraps
+    // between the roles, never inside a name. Empty hides it.
+    void setRolesLine(const QString &line);
+    QString rolesLine() const { return m_rolesText; }
+
     // The button at the bottom: "Leave" (default) or "Stop hosting".
     void setLeaveText(const QString &text);
 
@@ -59,6 +65,9 @@ private:
     QWidget     *m_playing = nullptr;
     QVBoxLayout *m_playingLayout = nullptr;
     QLabel      *m_goNote = nullptr;
+    QWidget     *m_rolesBlock = nullptr;
+    QLabel      *m_roles = nullptr;
+    QString      m_rolesText;
     QLabel      *m_peopleHeader = nullptr;
     QWidget     *m_peopleBox = nullptr;
     QVBoxLayout *m_peopleLayout = nullptr;

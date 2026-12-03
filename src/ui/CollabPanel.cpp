@@ -104,7 +104,7 @@ CollabPanel::CollabPanel(QWidget *parent)
     setAttribute(Qt::WA_StyledBackground, true);
     setMinimumWidth(200);
     setStyleSheet(QStringLiteral(
-        "QWidget#collabPanel, QWidget#collabPeopleBox, QWidget#collabHostBlock { background:%1; }"
+        "QWidget#collabPanel, QWidget#collabPeopleBox, QWidget#collabHostBlock, QWidget#collabRolesBlock { background:%1; }"
         "QScrollArea#collabPeopleScroll { background:%1; border:none; }"
         "QScrollArea#collabPeopleScroll > QWidget { background:%1; }"
         "QWidget#collabPersonRow { background:%2; border-radius:4px; }")
@@ -168,6 +168,22 @@ CollabPanel::CollabPanel(QWidget *parent)
     m_hostBlock->hide();
     root->addWidget(m_hostBlock);
 
+    // ── Who plays what (host and guests) ─────────────────────────────
+    m_rolesBlock = new QWidget(this);
+    m_rolesBlock->setObjectName(QStringLiteral("collabRolesBlock"));
+    auto *rb = new QVBoxLayout(m_rolesBlock);
+    rb->setContentsMargins(0, 0, 0, 0);
+    rb->setSpacing(4);
+    rb->addWidget(sectionHeader(tr("WHO PLAYS WHAT"), m_rolesBlock));
+    m_roles = new QLabel(m_rolesBlock);
+    m_roles->setObjectName(QStringLiteral("collabRolesLine"));
+    m_roles->setWordWrap(true);
+    m_roles->setTextFormat(Qt::PlainText);
+    m_roles->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(tk.ink60.name()));
+    rb->addWidget(m_roles);
+    m_rolesBlock->hide();
+    root->addWidget(m_rolesBlock);
+
     // ── People ───────────────────────────────────────────────────────
     m_peopleHeader = sectionHeader(tr("PEOPLE"), this);
     m_peopleHeader->setObjectName(QStringLiteral("collabPeopleHeader"));
@@ -198,6 +214,18 @@ void CollabPanel::setSessionLine(const QString &line)
 {
     m_session->setText(line);
     m_session->setToolTip(line);
+}
+
+void CollabPanel::setRolesLine(const QString &line)
+{
+    m_rolesText = line.trimmed();
+    // Break between roles, not inside "Brave Otter": the spaces within each
+    // part become non-breaking, the ones after a "·" stay ordinary.
+    QStringList parts = m_rolesText.split(QStringLiteral(" · "), Qt::SkipEmptyParts);
+    for (QString &part : parts) part.replace(QLatin1Char(' '), QChar(0x00A0));
+    m_roles->setText(parts.join(QStringLiteral(" · ")));
+    m_roles->setToolTip(m_rolesText);
+    m_rolesBlock->setVisible(!m_rolesText.isEmpty());
 }
 
 void CollabPanel::setLeaveText(const QString &text)
