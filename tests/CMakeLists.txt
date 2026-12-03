@@ -174,6 +174,15 @@ target_sources(test_command_menu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/app/GoEngine.cpp
 )
 
+# The collaboration UI: the Host / Join dialog and the Collaboration panel,
+# fed plain data (no network). Same GoEngine trick.
+quewi_add_test(collab_ui Qt6::Test Qt6::Widgets quewi_ui)
+target_sources(test_collab_ui PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/app/GoEngine.cpp
+    # The app's theme (QSS + fonts), for QUEWI_RENDER_DIR renders.
+    ${CMAKE_SOURCE_DIR}/resources/resources.qrc
+)
+
 # On Windows, Qt's DLLs need to be reachable via PATH at test runtime.
 if(WIN32)
     foreach(name ${_quewi_test_names})
