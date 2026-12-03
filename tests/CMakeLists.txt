@@ -48,6 +48,8 @@ quewi_add_test(mix_show     Qt6::Test quewi_mix)
 quewi_add_test(tmix_import  Qt6::Test Qt6::Sql quewi_mix)
 # Collaboration: workspace <-> JSON, and the mirror's ops applied to a second workspace.
 quewi_add_test(collab_mirror Qt6::Test Qt6::Network quewi_collab)
+# Collaboration over TCP/UDP on 127.0.0.1: host + guests, edits, files, safety.
+quewi_add_test(collab_net Qt6::Test Qt6::Network quewi_collab)
 quewi_add_test(mix_persistence Qt6::Test Qt6::Sql quewi_mix quewi_show)
 # Crash-journal locks: a running instance's journal is never recovered or
 # deleted by another; a crashed one's is.

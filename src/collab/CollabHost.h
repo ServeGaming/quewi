@@ -33,7 +33,8 @@ public:
 
     // Start listening (port 0 = Protocol::kDefaultPort, then the next 20 up)
     // and beaconing. Makes a new 6-digit join code. False + error() if no port.
-    bool start(core::Workspace *ws, const QString &hostName, quint16 port = 0);
+    bool start(core::Workspace *ws, const QString &hostName, quint16 port = 0,
+               const QHostAddress &bindAddress = QHostAddress::AnyIPv4);   // tests bind LocalHost
     void stop();                      // says bye to everyone, closes
     bool isRunning() const;
     quint16 port() const;
@@ -100,7 +101,12 @@ private:
     HostState m_sentState;
     bool m_stateSent = false;
     QVector<Guest *> m_guests;
-    QHash<QString, QPair<int, qint64>> m_badCodes;   // address → (count, first ms)
+    struct BadCodes { int count = 0; qint64 first = 0; qint64 blockedUntil = 0; };
+    QHash<QString, BadCodes> m_badCodes;             // address → wrong-code history
+    qint64 m_lastStateMs = 0;
+    void pumpFiles(Guest *g);
+    void dropGuest(Guest *g, const QString &why = {});
+    void sendBye(Guest *g, const QString &why);
     QString m_lastEditor;                            // name on the batch being applied
 };
 
