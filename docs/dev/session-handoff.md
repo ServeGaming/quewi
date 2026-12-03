@@ -816,6 +816,31 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
+- **Unreleased on main** (2026-12-03, no bump — Matthew decides): **Collaboration — host + join
+  over the LAN** (Matthew: "Same building during tech, work through every step and don't finish
+  until it is tested and completed"). Design + protocol: **docs/dev/collaboration.md**; user page
+  docs/using-quewi/collaboration.md. Code: `src/collab/` (WorkspaceJson snapshot, WorkspaceMirror
+  ops diff/apply, CollabProtocol framing, CollabHost, CollabGuest + CollabDiscovery),
+  `src/app/MainWindowCollab.cpp` (Tools → Host this show / Join a show / Leave; Collaboration dock;
+  host state feed; guest GO/Panic/Save → host; read-only = editLocked in applyShowMode;
+  installWorkspace() split out of loadShowFromPath), `src/ui/CollabDialog|CollabPanel` (Fable).
+  Built with subagents: Sonnet (core, networking, review fixes), Fable (UI), Haiku (map, docs),
+  an independent Sonnet review (12 findings, all fixed: file-serving allow-list, undo cleared on
+  list removal, derived keys like durationSeconds never sent, pre-auth limits, guests never fire
+  locally, failed join leaves your show clean, New/Open refused while joined, fetched files kept
+  on leave). Tests: collab_mirror (87), collab_net (45), collab_ui; **tests/e2e/collab_e2e.py**
+  drives a real host + 2 guests offscreen over OSC (21/21: join, edits both ways, add/move/remove,
+  host undo of guest edit, file fetch, guest GO, lock → read-only + resync, guest-never-fires,
+  refused join, copy keeps fetched audio). Test-only hooks behind env vars: QUEWI_OSC_PORT,
+  QUEWI_COLLAB_PORT/BIND/FETCH_ALL/ALLOW_GO, QUEWI_TEST_HOOKS (/quewi/test/showMode, /quewi/test/grab);
+  flags --collab-host CODE, --collab-join host:port --collab-code --collab-name.
+  **Not tested yet:** two separate computers (real LAN, firewall prompt, the UDP beacon list —
+  host beacons were only exercised by unit tests), the Mac (Local Network permission prompt),
+  a big show (hundreds of cues / GB of audio), clicking the dialogs by hand (renders reviewed).
+  Known limits: last write wins per cue field; a guest's undo resets when someone changes cue
+  order; video files are fetched but a guest doesn't play video from the cache (only audio
+  resolves through AudioCue's path resolver).
+
 - **Unreleased on main** (2026-11-23, no bump — Matthew decides): **OSC replies/pushes from
   the listening socket.** Reported by the HeliOSC session (iPad remote, repo
   ServeGaming/IonRemote, docs/QUEWI_OSC_GAPS.md): every OSC send used `m_udpOut` (random
