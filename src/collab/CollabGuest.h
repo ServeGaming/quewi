@@ -2,6 +2,7 @@
 
 #include "collab/CollabHost.h"   // Person, HostState
 #include "collab/CollabProtocol.h"
+#include "collab/Roles.h"
 
 #include <QHash>
 #include <QHostAddress>
@@ -74,6 +75,18 @@ public:
     QVector<Person> people() const { return m_people; }
     QUuid myId() const { return m_myId; }
 
+    // This computer's identity (default: collab::Identity's machine id, and the
+    // name given to connectTo()). Sent in hello; the host's ops messages say
+    // who wrote them by machine id. Tests set their own: every guest in a test
+    // process would otherwise share one Identity.
+    void setMachineId(const QUuid &id) { m_machineId = id; }
+    QUuid myMachineId() const;
+    QString myName() const { return m_myName; }
+
+    // Shared outputs: tell the host what this computer is playing for it.
+    void reportPlaying(const QList<QUuid> &cues);
+    void reportFinished(const QUuid &cue);
+
     // Edits allowed right now (joined, host allows, host not locked).
     bool canEdit() const;
     bool canGo() const;
@@ -104,6 +117,15 @@ signals:
     void fileArrived(const QString &hostPath, const QString &localPath);
     // Our undo stack was cleared because someone else changed the cue order.
     void undoReset();
+    // Changes to the show with their author, one feed for the edit history:
+    // what the host sends from other people (byId != my machine id; my own
+    // echoes are skipped) and what my own mirror sends as me.
+    void changesReceived(const QJsonArray &ops, const QUuid &byId, const QString &byName);
+    // The host wants this computer to run a cue's action (or `part` of it),
+    // or to obey a transport command ("panic", "fadeAll", "pause", "resume").
+    // Only ever from the host; there is no way for a guest to send these.
+    void runRequested(const QUuid &cue, quewi::collab::RunPart part);
+    void transportRequested(const QString &what, double seconds);
 
 private:
     void onConnected();
@@ -125,6 +147,7 @@ private:
     bool m_leaving = false;
     bool m_useLocal = true;
     QUuid m_myId;
+    QUuid m_machineId;
     QString m_hostName, m_showName;
     QString m_byeWhy;                          // the host's reason, if it said goodbye
     bool m_leftEmitted = true;                 // no connection yet

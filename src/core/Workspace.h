@@ -15,6 +15,7 @@ namespace quewi::core {
 class PatchManager;
 class ScriptModel;
 class CartGrid;
+class OutputRoles;
 
 using CueId = QUuid;
 using CueListId = QUuid;
@@ -65,6 +66,10 @@ public:
     // user sets up a console.
     mix::MixShow *mixShow() const { return m_mixShow.get(); }
 
+    // Who plays what when the show is shared (sound / video / control ->
+    // machine). Empty = the host plays everything. Saved as meta outputs_json.
+    OutputRoles *outputRoles() const { return m_outputRoles.get(); }
+
     // Unsaved = the undo stack moved since the last save, OR something that
     // bypasses the undo stack changed: soundboard layout/keys, mix channels and
     // ensembles, patches, script notes, cue-list add/remove/rename/reorder, or
@@ -92,6 +97,7 @@ private:
     std::unique_ptr<ScriptModel>   m_script;
     std::unique_ptr<CartGrid>      m_cart;
     std::unique_ptr<mix::MixShow>  m_mixShow;
+    std::unique_ptr<OutputRoles>   m_outputRoles;
     bool m_modified = false;   // a non-undoable edit since the last save/load
 };
 

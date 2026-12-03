@@ -9,6 +9,12 @@ add_library(quewi_core STATIC
     UndoCommands.cpp
     LightingDesk.h
     LightingDesk.cpp
+    OutputRoles.h
+    OutputRoles.cpp
+    EditHistory.h
+    EditHistory.cpp
+    OpsText.h
+    OpsText.cpp
     PatchManager.h
     PatchManager.cpp
     ScriptModel.h

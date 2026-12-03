@@ -10,6 +10,7 @@ Needs Qt's bin on PATH (Windows). Kills only the processes it started.
 """
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -17,6 +18,8 @@ import sys
 import tempfile
 import time
 import wave
+import glob
+import hashlib
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/windows-release/quewi.exe")
 CODE = "246810"
@@ -118,14 +121,23 @@ def wait_for(fn, what, timeout=15.0):
 procs = []
 
 
+def identity_file(name):
+    return os.path.join(tempfile.gettempdir(), f"quewi-e2e-{name}-identity.ini")
+
+
 def launch(osc_port, *args, name):
+    # Each copy is its own "computer": its own machine id / funny name, kept in
+    # a file of its own so the user's real settings are never touched.
+    ident = identity_file(name)
+    if os.path.exists(ident):
+        os.remove(ident)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QUEWI_OSC_PORT=str(osc_port),
                QUEWI_COLLAB_PORT=str(COLLAB_PORT), QUEWI_COLLAB_BIND="127.0.0.1",
                # Guests fetch files even though they share this disk; the host
                # lets guests GO.
                QUEWI_COLLAB_FETCH_ALL="1", QUEWI_COLLAB_ALLOW_GO="1",
                # /quewi/test/showMode and /quewi/test/grab; real text in grabs.
-               QUEWI_TEST_HOOKS="1", QT_QPA_FONTDIR=os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts"))
+               QUEWI_TEST_HOOKS="1", QUEWI_IDENTITY_FILE=ident, QT_QPA_FONTDIR=os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts"))
     log = open(os.path.join(tempfile.gettempdir(), f"quewi-e2e-{name}.log"), "w")
     p = subprocess.Popen([EXE, "--selftest-idle", *args], env=env, stdout=log, stderr=log)
     procs.append(p)
@@ -211,7 +223,6 @@ def main():
     check("guest keeps the host's file path", wait_for(a_file, "A filePath"))
 
     # The file itself arrives in the guest's cache, byte for byte.
-    import glob, hashlib
     h = hashlib.sha1(wav.encode()).hexdigest()
     base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
     def cached():
@@ -229,6 +240,70 @@ def main():
         return v and any(abs(c.get("number", 0) - 6.0) < 1e-6 for c in json.loads(v[0]))
     check("a guest's GO plays the cue on the host", wait_for(host_playing, "host playing after guest GO"))
     host.send("/quewi/panic")
+
+    # ── Shared outputs (docs/dev/collaboration.md, Part 2) ──────────────────
+    # Sound is given to guest A: a GO on the host plays the track on A, not on
+    # the host; auto-follow still carries on; Panic on the host stops A.
+    wav2 = os.path.join(tmpdir, "host-only-long.wav")
+    with wave.open(wav2, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+        w.writeframes(b"\0\0\0\0" * 48000 * 4)
+    host.send("/quewi/cue/add", "audio", 7.0, "Long tone")
+    wait_for(lambda: "Long tone" in (names(a) or []), "cue 7 on A")
+    host.send("/quewi/cue/7/set/filePath", wav2)
+    h2 = hashlib.sha1(wav2.encode()).hexdigest()
+    def a_has_wav2():
+        hits = glob.glob(os.path.join(base, "**", "collab", h2, "host-only-long.wav"), recursive=True)
+        return bool(hits)
+    wait_for(a_has_wav2, "second file in the guests' cache", timeout=20)
+    # Tone follows into Long tone on its own when it ends.
+    host.send("/quewi/cue/6/set/continueMode", 2)
+    time.sleep(0.5)
+
+    def playing_numbers(r):
+        v = r.ask("/quewi/query/playingCues", "/quewi/reply/playingCues")
+        return None if v is None else sorted(round(c.get("number", 0), 3) for c in json.loads(v[0]))
+
+    host.send("/quewi/test/setRole", "sound", "Sam")      # Sam = guest A, by the name it joined with
+    time.sleep(1.0)
+    host.send("/quewi/cue/select", 6.0)
+    time.sleep(0.5)
+    host.send("/quewi/go")
+    check("with sound on guest A, a GO on the host plays the cue on A",
+          wait_for(lambda: (playing_numbers(a) or []) == [6.0], "A plays cue 6", timeout=15))
+    check("... and the host doesn't play it itself", playing_numbers(host) == [])
+    check("auto-follow after a remotely played cue still advances on the host",
+          wait_for(lambda: (playing_numbers(a) or []) == [7.0], "A plays cue 7 after 6 ends", timeout=15))
+    check("... still nothing playing on the host", playing_numbers(host) == [])
+    host.send("/quewi/panic")
+    check("Panic on the host stops what A is playing",
+          wait_for(lambda: playing_numbers(a) == [], "A silent after panic", timeout=10))
+
+    # Names and machine ids: every copy is its own computer, and a name given
+    # with --collab-name is kept (it didn't overwrite the stored one).
+    def ident(name):
+        try:
+            return open(identity_file(name), encoding="utf-8").read()
+        except OSError:
+            return ""
+    ids = [re.search(r"machineId=(\{[0-9a-fA-F-]+\})", ident(n)) for n in ("host", "guestA", "guestB")]
+    check("each copy has its own machine id", all(ids) and len({m.group(1) for m in ids}) == 3)
+    hostname = re.search(r"myName=(.+)", ident("host"))
+    check("the host has a generated two-word name", bool(hostname) and len(hostname.group(1).strip().split()) == 2)
+    check("a guest's --collab-name is kept, not written over the stored name",
+          "Sam" not in ident("guestA") and "Priya" not in ident("guestB"))
+
+    # Sound back to the host: plays here again.
+    host.send("/quewi/test/setRole", "sound", "-")
+    time.sleep(0.5)
+    host.send("/quewi/cue/select", 6.0)
+    time.sleep(0.5)
+    host.send("/quewi/go")
+    check("with no role assigned the host plays it itself again",
+          wait_for(lambda: 6.0 in (playing_numbers(host) or []), "host plays cue 6 again", timeout=15))
+    check("... and A doesn't", playing_numbers(a) == [])
+    host.send("/quewi/panic")
+    host.send("/quewi/cue/6/set/continueMode", 0)
 
     # Guest leaves: the host carries on.
     procs[1].terminate()

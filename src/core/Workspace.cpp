@@ -2,6 +2,7 @@
 
 #include "core/CartGrid.h"
 #include "core/CueList.h"
+#include "core/OutputRoles.h"
 #include "core/PatchManager.h"
 #include "core/ScriptModel.h"
 #include "mix/MixShow.h"
@@ -16,6 +17,7 @@ Workspace::Workspace(QObject *parent)
     , m_script(std::make_unique<ScriptModel>(this))
     , m_cart(std::make_unique<CartGrid>(this))
     , m_mixShow(std::make_unique<mix::MixShow>(this))
+    , m_outputRoles(std::make_unique<OutputRoles>(this))
 {
     connect(&m_undoStack, &QUndoStack::cleanChanged, this, &Workspace::dirtyChanged);
 
@@ -27,6 +29,7 @@ Workspace::Workspace(QObject *parent)
     connect(m_mixShow.get(), &mix::MixShow::ensemblesChanged, this, &Workspace::markModified);
     connect(m_mixShow.get(), &mix::MixShow::dcaCountChanged,  this, &Workspace::markModified);
     connect(m_patches.get(), &PatchManager::patchesChanged,  this, [this] { markModified(); });
+    connect(m_outputRoles.get(), &OutputRoles::changed, this, [this] { markModified(); });
     connect(m_script.get(), &ScriptModel::scriptChanged,      this, &Workspace::markModified);
     connect(m_script.get(), &ScriptModel::annotationsChanged, this, &Workspace::markModified);
     // Cue-list add / remove / reorder (removal isn't undoable and even clears

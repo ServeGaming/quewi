@@ -1,5 +1,6 @@
 #include "collab/CollabGuest.h"
 
+#include "collab/Identity.h"
 #include "collab/WorkspaceJson.h"
 #include "collab/WorkspaceMirror.h"
 #include "core/Workspace.h"
@@ -202,6 +203,7 @@ void CollabGuest::onConnected()
 {
     send({ { S("op"), S("hello") },
            { S("name"), m_myName },
+           { S("machineId"), myMachineId().toString() },
            { S("code"), m_code },
            { S("protocol"), Protocol::kVersion },
            { S("appVersion"), QCoreApplication::applicationVersion() } });
@@ -246,6 +248,25 @@ void CollabGuest::send(const QJsonObject &msg)
 {
     if (!m_sock || m_sock->state() != QAbstractSocket::ConnectedState) return;
     m_sock->write(Protocol::encodeJson(msg));
+}
+
+QUuid CollabGuest::myMachineId() const
+{
+    return m_machineId.isNull() ? Identity::machineId() : m_machineId;
+}
+
+void CollabGuest::reportPlaying(const QList<QUuid> &cues)
+{
+    if (!m_joined) return;
+    QJsonArray arr;
+    for (const auto &id : cues) arr.append(id.toString());
+    send({ { S("op"), S("playing") }, { S("cues"), arr } });
+}
+
+void CollabGuest::reportFinished(const QUuid &cue)
+{
+    if (!m_joined) return;
+    send({ { S("op"), S("cueEvent") }, { S("cue"), cue.toString() }, { S("event"), S("finished") } });
 }
 
 bool CollabGuest::canEdit() const { return m_joined && m_state.allowEdit && !m_state.locked; }
@@ -310,7 +331,8 @@ void CollabGuest::handle(const QJsonObject &msg)
             for (const auto &v : arr) {
                 const auto o = v.toObject();
                 out.append({ QUuid(o.value(S("id")).toString()), o.value(S("name")).toString(),
-                             QUuid(o.value(S("cue")).toString()), o.value(S("host")).toBool() });
+                             QUuid(o.value(S("cue")).toString()), o.value(S("host")).toBool(),
+                             QUuid(o.value(S("machineId")).toString()) });
             }
             return out;
         };
@@ -343,7 +365,17 @@ void CollabGuest::handle(const QJsonObject &msg)
                 emit undoReset();
             }
             fetchFilesIn(QJsonValue(ops));
+            // Someone else's change (not the echo of one of mine): history.
+            const QUuid byId(msg.value(S("byId")).toString());
+            if (byId.isNull() || byId != myMachineId())
+                emit changesReceived(ops, byId, msg.value(S("by")).toString());
         }
+    } else if (op == QLatin1String("run")) {
+        const QUuid cue(msg.value(S("cue")).toString());
+        if (!cue.isNull())
+            emit runRequested(cue, partFromName(msg.value(S("part")).toString()));
+    } else if (op == QLatin1String("transport")) {
+        emit transportRequested(msg.value(S("what")).toString(), msg.value(S("seconds")).toDouble());
     } else if (op == QLatin1String("state")) {
         const auto s = HostState::fromJson(msg.value(S("state")).toObject());
         if (!(s == m_state)) {
@@ -355,7 +387,8 @@ void CollabGuest::handle(const QJsonObject &msg)
         for (const auto &v : msg.value(S("people")).toArray()) {
             const auto o = v.toObject();
             out.append({ QUuid(o.value(S("id")).toString()), o.value(S("name")).toString(),
-                         QUuid(o.value(S("cue")).toString()), o.value(S("host")).toBool() });
+                         QUuid(o.value(S("cue")).toString()), o.value(S("host")).toBool(),
+                         QUuid(o.value(S("machineId")).toString()) });
         }
         m_people = out;
         emit peopleChanged();
@@ -390,6 +423,7 @@ void CollabGuest::onMirrorOps(const QJsonArray &ops)
 {
     if (canEdit()) {
         send({ { S("op"), S("ops") }, { S("ops"), ops } });
+        emit changesReceived(ops, myMachineId(), m_myName);
         return;
     }
     // Not sent: the host would refuse. If something the user could edit was

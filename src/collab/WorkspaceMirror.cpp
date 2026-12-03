@@ -3,6 +3,7 @@
 #include "collab/WorkspaceJson.h"
 #include "core/CartGrid.h"
 #include "core/CueList.h"
+#include "core/OutputRoles.h"
 #include "core/PatchManager.h"
 #include "core/ScriptModel.h"
 #include "core/UndoCommands.h"
@@ -78,6 +79,8 @@ WorkspaceMirror::WorkspaceMirror(core::Workspace *ws, QObject *parent)
     }
     if (auto *c = ws->cart())
         connect(c, &core::CartGrid::modified, this, [this] { onSectionChanged(S("cart")); });
+    if (auto *o = ws->outputRoles())
+        connect(o, &core::OutputRoles::changed, this, [this] { onSectionChanged(S("outputs")); });
     if (auto *m = ws->mixShow()) {
         connect(m, &mix::MixShow::channelsChanged, this, [this] { onSectionChanged(S("mix")); });
         connect(m, &mix::MixShow::ensemblesChanged, this, [this] { onSectionChanged(S("mix")); });
@@ -203,9 +206,12 @@ void WorkspaceMirror::onCueRemoved(CueList *list, int /*row*/)
 {
     const QUuid id = m_removing.take(list);
     if (id.isNull()) return;
-    m_lastPayload.remove(id);
+    // number + name ride along (appliers ignore them) so the edit history can
+    // say which cue was removed.
+    const QJsonObject last = m_lastPayload.take(id);
     m_cueList.remove(id);
-    queue({ { S("op"), S("cueRemove") }, { S("list"), list->id().toString() }, { S("id"), id.toString() } });
+    queue({ { S("op"), S("cueRemove") }, { S("list"), list->id().toString() }, { S("id"), id.toString() },
+            { S("number"), last.value(S("number")) }, { S("name"), last.value(S("name")) } });
 }
 
 void WorkspaceMirror::onCueChanged(cues::Cue *cue)

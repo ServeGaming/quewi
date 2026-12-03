@@ -2,6 +2,7 @@
 
 #include "core/CartGrid.h"
 #include "core/CueList.h"
+#include "core/OutputRoles.h"
 #include "core/PatchManager.h"
 #include "core/ScriptModel.h"
 #include "core/Workspace.h"
@@ -51,7 +52,7 @@ const QStringList &sectionNames()
 {
     static const QStringList names {
         QStringLiteral("name"),  QStringLiteral("patches"), QStringLiteral("script"),
-        QStringLiteral("cart"),  QStringLiteral("mix") };
+        QStringLiteral("cart"),  QStringLiteral("mix"),     QStringLiteral("outputs") };
     return names;
 }
 
@@ -65,6 +66,8 @@ QJsonObject section(const core::Workspace &ws, const QString &name)
         return ws.scriptModel() ? ws.scriptModel()->toJson() : QJsonObject();
     if (name == QLatin1String("cart"))
         return ws.cart() ? ws.cart()->toJson() : QJsonObject();
+    if (name == QLatin1String("outputs"))
+        return ws.outputRoles() ? ws.outputRoles()->toJson() : QJsonObject();
     if (name == QLatin1String("mix")) {
         // Same rule as ShowFile: an untouched mix model saves nothing.
         auto *m = ws.mixShow();
@@ -89,6 +92,10 @@ bool applySection(core::Workspace &ws, const QString &name, const QJsonObject &d
     }
     if (name == QLatin1String("cart") && ws.cart()) {
         ws.cart()->fromJson(data);
+        return true;
+    }
+    if (name == QLatin1String("outputs") && ws.outputRoles()) {
+        ws.outputRoles()->fromJson(data);
         return true;
     }
     if (name == QLatin1String("mix") && ws.mixShow()) {

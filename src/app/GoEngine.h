@@ -4,6 +4,7 @@
 #include "audio/LightTrigger.h"
 #include "audio/PlayEvents.h"
 #include "audio/Vbap.h"
+#include "collab/Roles.h"   // RunPart, RouteDest: plain types, nothing to link
 #include "core/Workspace.h"
 
 #include <QByteArray>
@@ -60,6 +61,38 @@ public:
         QByteArray mirrorDeviceId;        // also play here (e.g. the virtual mic)
         double     mirrorGainOffsetDb = 0.0;
     };
+    // ── Shared outputs (docs/dev/collaboration.md, Part 2) ──
+    // The HOST's router: asked once per cue, just before its action runs,
+    // where that action should happen. An empty list = here, the normal way.
+    // For each destination with a machine, `runner` is called (it sends the
+    // run message); false from it = that machine isn't reachable, so the
+    // action runs here after all. Pre-wait, continue, auto-follow and groups
+    // stay on the host either way. Both empty = routing off.
+    using Router = std::function<QList<collab::RouteDest>(const cues::Cue *)>;
+    using RemoteRunner = std::function<bool(const QUuid &machine, const cues::Cue *cue,
+                                            collab::RunPart part)>;
+    void setRouter(Router router, RemoteRunner runner);
+    // Panic / Fade All / Pause / Resume are also reported here so the host can
+    // forward them to the machines playing for it (what: "panic", "fadeAll",
+    // "pause", "resume"; seconds: the fade time). Not called for transport
+    // that itself came from the host (see applyTransport).
+    using TransportForwarder = std::function<void(const QString &what, double seconds)>;
+    void setTransportForwarder(TransportForwarder f) { m_transportFwd = std::move(f); }
+
+    // A GUEST's side: run the action of a cue the host sent, in "remote
+    // action" mode: no pre-wait, no continue / follow, no linked fires, no
+    // cueFired; a Start cue fires its target once, also in this mode. `part`
+    // limits a video cue to its picture or its soundtrack. False (and a
+    // status message) if this copy has no such cue.
+    bool fireRemoteAction(const QUuid &cueId, collab::RunPart part = collab::RunPart::All);
+    // The cues run this way that have something playing (or loading) now.
+    QList<QUuid> remotePlayingIds();
+    // Panic etc. as ordered by the host: runs here without being forwarded on.
+    void applyTransport(const QString &what, double seconds);
+    // The HOST's side: a machine playing for us says this cue ended naturally.
+    // Acts as cueFinished(cue) (auto-follow and group completion carry on).
+    void noteRemoteFinished(const QUuid &cueId);
+
     void fire(cues::Cue *cue, const AudioRoute &route = {});
     // Stop one cue's output (audio, video + its soundtrack, or a group).
     void stopCue(cues::Cue *cue) { stopTarget(cue); }
@@ -167,6 +200,8 @@ signals:
     void triggerFired(quewi::cues::Cue *owner, const QUuid &triggerId,
                       const QString &triggerName, bool exit);
     void triggersArmedChanged(bool armed);
+    // Guest: a cue run for the host (fireRemoteAction) reached its natural end.
+    void remoteCueFinished(const QUuid &cueId);
 
 private:
     void runFire(cues::Cue *cue, const AudioRoute &route);
@@ -209,6 +244,14 @@ private:
     void onAudioVoiceFinishedNatural(quint64 voiceId);
     void onVideoVoiceFinishedNatural(quint64 voiceId);
     QSet<cues::Cue *> m_followPending;
+
+    Router             m_router;
+    RemoteRunner       m_remoteRunner;
+    TransportForwarder m_transportFwd;
+    bool               m_remoteAction = false;                  // inside fireRemoteAction
+    collab::RunPart    m_remotePart = collab::RunPart::All;
+    bool               m_applyingTransport = false;
+    QSet<QUuid>        m_remoteRun;                             // cues run on the host's behalf
     // Tracks GO'd while still loading, waiting to start (waitThenFireSound).
     QSet<audio::AudioCue *> m_soundWaiting;
 

@@ -1,9 +1,11 @@
 #include "collab/CollabHost.h"
 
 #include "collab/CollabProtocol.h"
+#include "collab/Identity.h"
 #include "collab/WorkspaceJson.h"
 #include "collab/WorkspaceMirror.h"
 #include "core/CueList.h"
+#include "core/OutputRoles.h"
 #include "core/Workspace.h"
 #include "cues/Cue.h"
 
@@ -95,6 +97,7 @@ QJsonArray peopleJson(const QVector<Person> &people)
             { S("name"), p.name },
             { S("cue"),  p.cue.isNull() ? QJsonValue(QJsonValue::Null) : QJsonValue(p.cue.toString()) },
             { S("host"), p.host },
+            { S("machineId"), p.machineId.isNull() ? QString() : p.machineId.toString() },
         });
     return arr;
 }
@@ -113,6 +116,8 @@ struct CollabHost::Guest {
     QUuid id;
     QString name;
     QUuid cue;
+    QUuid machineId;            // the guest's persistent Identity id
+    QSet<QUuid> playing;        // what it says it is playing (cues we sent it to run)
     qint64 lastResyncMs = 0;
     bool resyncQueued = false;
     std::deque<Out> files;      // file reads being streamed, in order
@@ -173,6 +178,10 @@ bool CollabHost::start(core::Workspace *ws, const QString &hostName, quint16 por
     m_ws = ws;
     m_hostName = hostName.isEmpty() ? tr("Host") : hostName;
     m_hostId = QUuid::createUuid();
+    if (m_hostMachineId.isNull()) m_hostMachineId = Identity::machineId();
+    m_noticedRoles.clear();
+    if (auto *roles = ws->outputRoles())
+        connect(roles, &core::OutputRoles::changed, this, [this] { m_noticedRoles.clear(); });
     m_code = QStringLiteral("%1").arg(QRandomGenerator::system()->bounded(1000000), 6, 10, QLatin1Char('0'));
     m_badCodes.clear();
     m_stateSent = false;
@@ -261,6 +270,9 @@ void CollabHost::setWorkspace(core::Workspace *ws)
     if (!m_server) return;
     delete m_mirror;
     m_ws = ws;
+    m_noticedRoles.clear();
+    if (ws && ws->outputRoles())
+        connect(ws->outputRoles(), &core::OutputRoles::changed, this, [this] { m_noticedRoles.clear(); });
     rebuildServable();
     m_mirror = new WorkspaceMirror(ws, this);
     connect(m_mirror, &WorkspaceMirror::opsReady, this, &CollabHost::onMirrorOps);
@@ -304,9 +316,9 @@ QVector<Person> CollabHost::people() const
 {
     QVector<Person> out;
     if (!m_server) return out;
-    out.append({ m_hostId, m_hostName, m_hostCue, true });
+    out.append({ m_hostId, hostMachineName(), m_hostCue, true, hostMachineId() });
     for (const Guest *g : m_guests)
-        if (g->joined) out.append({ g->id, g->name, g->cue, false });
+        if (g->joined) out.append({ g->id, g->name, g->cue, false, g->machineId });
     return out;
 }
 
@@ -398,8 +410,10 @@ void CollabHost::onDisconnected(Guest *g)
     m_guests.removeOne(g);
     const bool wasJoined = g->joined;
     const QString name = g->name;
+    const bool hadPlaying = !g->playing.isEmpty();
     g->sock->deleteLater();
     delete g;
+    if (hadPlaying) emit remotePlayingChanged();
     if (wasJoined) {
         sendPeople();
         emit guestLeft(name);
@@ -510,9 +524,14 @@ void CollabHost::onMirrorOps(const QJsonArray &ops)
             }
         }
     }
+    const bool byGuest = !m_lastEditor.isEmpty();
+    const QString byName = byGuest ? m_lastEditor : hostMachineName();
+    const QUuid byId = byGuest ? m_lastEditorId : hostMachineId();
     broadcast({ { S("op"), S("ops") },
                 { S("ops"), ops },
-                { S("by"), m_lastEditor.isEmpty() ? S("host") : m_lastEditor } });
+                { S("by"), byName },
+                { S("byId"), byId.toString() } });
+    emit changesApplied(ops, byId, byName);
 }
 
 // ── messages ────────────────────────────────────────────────────────────
@@ -562,6 +581,8 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
         QString name = msg.value(S("name")).toString().trimmed().left(40);
         if (name.isEmpty()) name = tr("Guest");
         g->name = name;
+        g->machineId = QUuid(msg.value(S("machineId")).toString());
+        if (g->machineId.isNull()) g->machineId = QUuid::createUuid();   // an older guest: unique for this session
         g->dec.setMaxFrame(Protocol::kMaxFrame);
         g->id = QUuid::createUuid();
         m_badCodes.remove(g->addr);
@@ -573,6 +594,7 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
         send(g, { { S("op"), S("welcome") },
                   { S("guestId"), g->id.toString() },
                   { S("hostName"), m_hostName },
+                  { S("hostMachineId"), hostMachineId().toString() },
                   { S("showName"), m_ws->name() },
                   { S("snapshot"), WorkspaceJson::toJson(*m_ws) },
                   { S("state"), m_state.toJson() },
@@ -593,9 +615,11 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
         }
         m_mirror->flush();                 // host changes still queued aren't the guest's
         m_lastEditor = g->name;
+        m_lastEditorId = g->machineId;
         const auto r = m_mirror->applyOps(ops, true, tr("Edit by %1").arg(g->name));
         m_mirror->flush();                 // emits the echo while m_lastEditor is set
         m_lastEditor.clear();
+        m_lastEditorId = QUuid();
         if (!r.ok) {
             emit logMessage(tr("%1's edit didn't fit (%2); resyncing them").arg(g->name, r.error));
             requestResync(g);
@@ -621,12 +645,130 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
             return;
         }
         emit saveRequested(g->name);
+    } else if (op == QLatin1String("playing") || op == QLatin1String("cueEvent")) {
+        // What a machine playing for us reports. Only machines that hold a
+        // role are listened to; run / transport never flow the other way.
+        bool hasRole = false;
+        if (m_ws && m_ws->outputRoles())
+            for (const QUuid &m : m_ws->outputRoles()->roles())
+                if (m == g->machineId) hasRole = true;
+        if (!hasRole) return;
+        if (op == QLatin1String("playing")) {
+            QSet<QUuid> now;
+            for (const auto &v : msg.value(S("cues")).toArray()) {
+                const QUuid id(v.toString());
+                if (!id.isNull()) now.insert(id);
+            }
+            if (now != g->playing) {
+                g->playing = now;
+                emit remotePlayingChanged();
+            }
+        } else if (msg.value(S("event")).toString() == QLatin1String("finished")) {
+            const QUuid cue(msg.value(S("cue")).toString());
+            if (!cue.isNull()) emit remoteCueFinished(cue, g->machineId);
+        }
     } else if (op == QLatin1String("fileReq")) {
         sendFile(g, msg);
     } else if (op == QLatin1String("bye")) {
         dropGuest(g, tr("Goodbye."));
     }
     // anything else: ignore (newer guest talking to older host)
+}
+
+// ── shared outputs ──────────────────────────────────────────────────────
+
+void CollabHost::setIdentity(const QUuid &machineId, const QString &name)
+{
+    m_hostMachineId = machineId;
+    m_hostMachineName = name;
+}
+
+QUuid CollabHost::hostMachineId() const { return m_hostMachineId; }
+
+QString CollabHost::hostMachineName() const
+{
+    return m_hostMachineName.isEmpty() ? m_hostName : m_hostMachineName;
+}
+
+CollabHost::Guest *CollabHost::guestForMachine(const QUuid &machine) const
+{
+    if (machine.isNull()) return nullptr;
+    for (Guest *g : m_guests)
+        if (g->joined && !g->dropping && g->machineId == machine) return g;
+    return nullptr;
+}
+
+QUuid CollabHost::connectedMachineByName(const QString &name) const
+{
+    if (name == hostMachineName()) return hostMachineId();
+    for (const Guest *g : m_guests)
+        if (g->joined && !g->dropping && g->name == name) return g->machineId;
+    return {};
+}
+
+QList<RouteDest> CollabHost::route(const cues::Cue *cue)
+{
+    if (!m_ws || !m_ws->outputRoles() || m_ws->outputRoles()->isEmpty()) return {};
+    auto *roles = m_ws->outputRoles();
+    const auto machineFor = [this, roles](const QString &role) -> QUuid {
+        const QUuid m = roles->machineFor(role);
+        if (m.isNull() || m == m_hostMachineId) return {};
+        if (guestForMachine(m)) return m;
+        if (!m_noticedRoles.contains(role)) {
+            m_noticedRoles.insert(role);
+            const QString who = roles->nameFor(m).isEmpty() ? tr("another computer") : roles->nameFor(m);
+            const QString label = role == QLatin1String("sound") ? tr("Sound")
+                                : role == QLatin1String("video") ? tr("Video") : tr("Control");
+            emit notice(tr("%1 is set to %2, who isn't here — playing here").arg(label, who));
+        }
+        return {};
+    };
+    return routeCue(m_ws, cue, machineFor);
+}
+
+bool CollabHost::sendRun(const QUuid &machine, const QUuid &cue, RunPart part)
+{
+    Guest *g = guestForMachine(machine);
+    if (!g) return false;
+    send(g, { { S("op"), S("run") }, { S("cue"), cue.toString() }, { S("part"), partName(part) } });
+    return true;
+}
+
+void CollabHost::sendTransport(const QString &what, double seconds)
+{
+    if (!m_ws || !m_ws->outputRoles()) return;
+    QSet<QUuid> have;
+    for (const QUuid &m : m_ws->outputRoles()->roles()) have.insert(m);
+    for (Guest *g : m_guests)
+        if (g->joined && !g->dropping && have.contains(g->machineId))
+            send(g, { { S("op"), S("transport") }, { S("what"), what }, { S("seconds"), seconds } });
+}
+
+QSet<QUuid> CollabHost::remotePlaying() const
+{
+    QSet<QUuid> out;
+    for (const Guest *g : m_guests) out.unite(g->playing);
+    return out;
+}
+
+QVector<CollabHost::Machine> CollabHost::machines() const
+{
+    QVector<Machine> out;
+    if (!m_server) return out;
+    out.append({ hostMachineId(), hostMachineName(), true, true });
+    QSet<QUuid> seen { hostMachineId() };
+    for (const Guest *g : m_guests)
+        if (g->joined && !g->dropping && !seen.contains(g->machineId)) {
+            seen.insert(g->machineId);
+            out.append({ g->machineId, g->name, true, false });
+        }
+    if (m_ws && m_ws->outputRoles())
+        for (const QUuid &m : m_ws->outputRoles()->roles())
+            if (!seen.contains(m)) {
+                seen.insert(m);
+                out.append({ m, m_ws->outputRoles()->nameFor(m), false, false });
+            }
+    return out;
 }
 
 // ── files ───────────────────────────────────────────────────────────────

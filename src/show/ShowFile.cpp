@@ -2,6 +2,7 @@
 
 #include "core/CartGrid.h"
 #include "core/CueList.h"
+#include "core/OutputRoles.h"
 #include "core/PatchManager.h"
 #include "core/ScriptModel.h"
 #include "core/Workspace.h"
@@ -264,6 +265,14 @@ bool ShowFile::load(const QString &path, core::Workspace &workspace)
             if (doc.isObject()) workspace.cart()->fromJson(doc.object());
         }
 
+        // Who plays what when the show is shared (older files: none).
+        QSqlQuery orq(db);
+        if (orq.exec(QStringLiteral("SELECT value FROM meta WHERE key='outputs_json'"))
+            && orq.next() && workspace.outputRoles()) {
+            const auto doc = QJsonDocument::fromJson(orq.value(0).toString().toUtf8());
+            if (doc.isObject()) workspace.outputRoles()->fromJson(doc.object());
+        }
+
         // Live-mixing model (channels, ensembles) from meta.
         QSqlQuery mxq(db);
         if (mxq.exec(QStringLiteral("SELECT value FROM meta WHERE key='mix_json'"))
@@ -388,6 +397,12 @@ bool ShowFile::save(const QString &path, const core::Workspace &workspace)
         if (auto *cart = workspace.cart()) {
             const auto json = QJsonDocument(cart->toJson()).toJson(QJsonDocument::Compact);
             mq.bindValue(0, QStringLiteral("cart_json"));
+            mq.bindValue(1, QString::fromUtf8(json));
+            mq.exec();
+        }
+        if (auto *roles = workspace.outputRoles(); roles && !roles->isEmpty()) {
+            const auto json = QJsonDocument(roles->toJson()).toJson(QJsonDocument::Compact);
+            mq.bindValue(0, QStringLiteral("outputs_json"));
             mq.bindValue(1, QString::fromUtf8(json));
             mq.exec();
         }
