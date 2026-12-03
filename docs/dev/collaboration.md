@@ -150,3 +150,76 @@ undo stack is cleared afterwards: its commands hold raw `CueList*`.
   snapshot, edits both ways, 3-way convergence, lock → refused + resync, GO
   allowed / not, file transfer, presence, disconnect.
 - End to end: two real quewi processes (offscreen), driven over OSC.
+
+---
+
+# Part 2 (2026-12-03): shared outputs, names, edit history
+
+Matthew: "make a shared workspace also share outputs. So one computer can be
+for tracks and another for projections and use the same show file but one can
+output the sound to its respective output … funny generated names that display
+somewhere on the corner so we know who is who making edits … any edits made by
+any computer I want to be able to see in a view mode … toggled in view."
+
+## Identity: each computer has a funny name
+
+- `collab::Identity` (src/collab/Identity.h/.cpp): a persistent machine id
+  (QUuid) and a generated name like "Brave Otter" / "Velvet Heron"
+  (adjective + animal, ~60 × ~60 words, theatre-safe), both stored in
+  QSettings `collab/machineId`, `collab/myName` on first run. The name can be
+  changed (the Join dialog's name field writes it). `colorFor(id)` is
+  ui::CollabPanel::colorFor (same colour everywhere).
+- Shown always: a small chip in the status bar's right corner (dot in the
+  person's colour + name); clicking it opens the Collaboration panel.
+- hello carries `machineId`; Person gains `machineId` (people lists, presence
+  and history use it). A guest's session id stays as is.
+
+## Outputs: who plays what
+
+- Roles: `sound` (audio cues and a video cue's soundtrack), `video` (video,
+  image, text cues — the picture), `control` (OSC, MIDI, MSC, light,
+  light-fade, mix/DCA cues). Everything else (group, wait, memo, goto,
+  start/stop/pause/load/reset/devamp/fade) is logic that runs on the host, but
+  a targeting cue's ACTION runs where its target plays.
+- The show stores an assignment `role → machineId` in a new workspace section
+  `outputs` (saved in the show file meta `outputs_json`, synced by the mirror
+  like the other sections; WorkspaceJson + ShowFile both learn it). Unassigned
+  role = the host plays it (today's behaviour). Assigned to a machine that
+  isn't connected = the host plays it and says so once in the status line
+  ("Sound is set to Brave Otter, who isn't here — playing here").
+- The host stays the only GO: GoEngine gets a router
+  `std::function<QUuid(const cues::Cue *)>` returning the machine that plays a
+  cue's action (null = here). In doFire, before the per-type action, if the
+  router names another machine: CollabHost sends `{"op":"run","cue":id}` to
+  that guest and the host does NOT run the action locally; everything else
+  (pre-wait, continue, auto-follow, groups) stays on the host.
+- Guest on `run`: fires the cue's action with its own GoEngine in a
+  "remote action" mode (no pre-wait, no continue/follow, no linked fires) —
+  this is the one exception to "a guest's copy never fires". It reports
+  `{"op":"cueEvent","cue":id,"event":"finished"}` when the action ends
+  naturally (audio/video end), and `{"op":"playing","cues":[ids]}` when its
+  playing set changes. The host turns finished into GoEngine cueFinished (so
+  auto-follow works) and merges playing into HostState.playing.
+- Panic / Fade All / Pause / Resume on the host are also sent to every guest
+  that has a role (`{"op":"transport","what":"panic|fadeAll|pause|resume"}`),
+  and a guest's role machine obeys them locally.
+- The Collaboration dialog (host) shows the three roles with a menu each:
+  "This computer (<name>)" or any connected/known machine by name.
+
+## Edit history
+
+- `core::EditHistory` (src/core/EditHistory.h/.cpp, QObject): entries
+  `{when, whoId, whoName, cueId, listId, text}` (capped 5000, in memory for the
+  app session; cleared on New/Open). `text` is human: "Renamed cue 12 to
+  Storm", "Changed gain on cue 12 Thunder", "Added cue 14 Rain",
+  "Removed cue 9", "Moved cue 3", "Renamed list Main to Act 1", "Changed the
+  mix channels". Built from mirror ops by `collab::describeOps(ops, ws)`.
+- Fed from: no session → a local WorkspaceMirror (author = me); hosting →
+  CollabHost signal `changesApplied(ops, whoId, whoName)` for the host's own
+  edits and each guest batch; joined → CollabGuest signal for received ops
+  with their author (skipping echoes of my own edits, `byId == myId`), plus my
+  own mirror's ops as me. Host ops messages carry `by` and `byId`.
+- `lastEditor(cueId)` → (id, name) for the optional cue-list column
+  "Edited by".
+- View menu: "Edit History" (the History dock, toggle) and "Show who edited
+  each cue" (the column).
