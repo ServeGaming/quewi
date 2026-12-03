@@ -197,11 +197,8 @@ public:
                                            "per-channel levels, fades and effects were not.");
         if (m_anyVideo)
             m_out->notes << QStringLiteral("Video: file, loop and trims were imported; position, scale, crop, layer, blend mode and effects were not.");
-        if (m_out->filesMissing > 0)
-            m_out->notes << QStringLiteral("%1 file(s) weren't found next to the workspace; use Tools > Relink to point quewi at them.")
-                                .arg(m_out->filesMissing);
-        for (auto it = m_out->unsupported.cbegin(); it != m_out->unsupported.cend(); ++it)
-            m_out->notes << QStringLiteral("%1 %2 cue(s) imported as memos (not supported in quewi).").arg(it.value()).arg(it.key());
+        // Missing files and unsupported types are counted in filesMissing and
+        // unsupported; the app words those itself.
     }
 
 private:

@@ -21,6 +21,7 @@
 #include "video/VideoCue.h"
 
 #include <QAction>
+#include <cstdio>
 #include <QSignalBlocker>
 #include <QMetaObject>
 #include <QPixmap>
@@ -488,6 +489,17 @@ void MainWindow::registerTestHooks()
             if (m_actShowMode) { QSignalBlocker b(m_actShowMode); m_actShowMode->setChecked(on); }
             applyShowMode();
             updateCollabState();
+        }, Qt::QueuedConnection);
+    });
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/importQLab"), [this](const osc::Message &m) {
+        if (m.args.empty() || !std::holds_alternative<QString>(m.args[0].value)) return;
+        const QString path = std::get<QString>(m.args[0].value);
+        QMetaObject::invokeMethod(this, [this, path] {
+            QString summary, error;
+            const bool ok = importQLabFrom(path, &summary, &error);
+            fprintf(stderr, "QLAB IMPORT %s: %s\n", ok ? "ok" : "failed",
+                    qPrintable(ok ? summary : error));
+            fflush(stderr);
         }, Qt::QueuedConnection);
     });
     m_oscEngine->subscribe(QStringLiteral("/quewi/test/grab"), [this](const osc::Message &m) {

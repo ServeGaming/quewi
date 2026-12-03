@@ -266,6 +266,10 @@ private:
     void registerOscApiV5();
     // The Matrix List's remote queries (MainWindowMatrix.cpp).
     void registerOscMatrix();
+    // File → Import QLab workspace… (MainWindowQLab.cpp).
+    void importQLabWorkspace();
+    // The import itself (no dialogs): summary text for the user, or an error.
+    bool importQLabFrom(const QString &path, QString *summary, QString *error);
     // Collaboration (MainWindowCollab.cpp).
     void setupCollab(QMenu *toolsMenu);
     void ensureCollabHost();

@@ -132,6 +132,7 @@ nav:
       - Vamps, repeats & holds: using-quewi/vamps.md
       - Matrix List (sound + lights): using-quewi/matrix-list.md
       - Collaboration (shared shows on the network): using-quewi/collaboration.md
+      - Importing a QLab workspace: using-quewi/qlab-import.md
 
   - Cue type reference:
       - Audio cue: cue-types/audio.md

@@ -5,6 +5,7 @@ set(QUEWI_APP_SOURCES
     MainWindowOscV5.cpp
     MainWindowMatrix.cpp
     MainWindowCollab.cpp
+    MainWindowQLab.cpp
     MainWindowTour.cpp
     License.cpp
     License.h

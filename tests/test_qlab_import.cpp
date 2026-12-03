@@ -514,8 +514,9 @@ private slots:
         // Summary notes mention the losses.
         const QString all = r.notes.join(QLatin1Char('\n'));
         QVERIFY2(all.contains(QStringLiteral("numbers quewi can't use")), qPrintable(all));
-        QVERIFY2(all.contains(QStringLiteral("imported as memos")), qPrintable(all));
-        QVERIFY2(all.contains(QStringLiteral("Relink")), qPrintable(all));
+        // Missing files and unsupported types are counts (the app words them).
+        QVERIFY(r.filesMissing >= 1);
+        QVERIFY(!r.unsupported.isEmpty());
         QVERIFY2(all.contains(QStringLiteral("played more than once")), qPrintable(all));
     }
 

@@ -11,6 +11,11 @@
   only real copy, runs GO and saves. Guests fetch the show's audio files from
   the host. Show Mode on the host makes guests read-only. See
   [Collaboration](../using-quewi/collaboration.md).
+- **Import a QLab workspace.** File → Import QLab workspace… turns a `.qlab5`
+  into a quewi show: cue lists, numbers, names, notes, waits, continue modes,
+  audio files with trims and levels, groups, fades, and the targeting,
+  network and MIDI cues. What quewi doesn't have comes in as memo cues with a
+  note. See [Importing a QLab workspace](../using-quewi/qlab-import.md).
 
 ### Fixed
 

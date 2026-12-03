@@ -217,7 +217,7 @@ The list below is **everything** QLab does. Items already done are checked. Item
 - [ ] **Auto-update** — check GitHub releases for newer versions, prompt user
 - [ ] **Crash reporter** — opt-in upload of minidump + log bundle
 - [ ] **User manual** in docs/ — covers every cue type and workflow
-- [ ] **Migration guide from QLab** — workspace import would be ideal but is a rabbit hole
+- [x] **QLab workspace import** — File → Import QLab workspace… (`.qlab5`); see using-quewi/qlab-import.md
 
 ### Projection mapping (Phase 11)
 

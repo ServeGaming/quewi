@@ -816,6 +816,19 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
+- **Unreleased on main** (2026-12-03): **QLab workspace import** — File → Import QLab workspace…
+  (`src/app/MainWindowQLab.cpp` → `show::importQLab`, `src/show/QLabImport.*`, binary plist +
+  NSKeyedArchiver reader `src/show/BinaryPlist.*`). A .qlab5 is a bplist/NSKeyedArchiver whose
+  root.cueLists is NSData holding a second archive: root GroupCue → cue-list GroupCues → cues.
+  Mapping table + unverified assumptions (level matrix linear, groupMode 1/2/5/6, MIDI status/
+  messageType numbering, OSC cue text/destination, fade stop-when-done) are in the importer's
+  comments and docs/using-quewi/qlab-import.md. Verified on Matthew's real "ITW Fixed" (QLab 5.6.5,
+  145 audio cues, 1 list): imported through the app (test hook /quewi/test/importQLab), numbers,
+  file-name names, cue 25 auto-follow, files not on this PC → Relink; not committed (private show;
+  QUEWI_QLAB_SAMPLE=path runs the real-file test). Synthetic fixture covering every type:
+  tests/fixtures/qlab (make_synthetic.py). Only audio + group cues seen in a real file so far —
+  a QLab show with fades/OSC/MIDI/video would confirm the rest.
+
 - **Unreleased on main** (2026-12-03, no bump — Matthew decides): **Collaboration — host + join
   over the LAN** (Matthew: "Same building during tech, work through every step and don't finish
   until it is tested and completed"). Design + protocol: **docs/dev/collaboration.md**; user page

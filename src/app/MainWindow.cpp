@@ -826,6 +826,7 @@ void MainWindow::buildMenus()
     file->addAction(tr("&Open…"),  QKeySequence::Open,   this, &MainWindow::openShow);
     m_recentMenu = file->addMenu(tr("Open &Recent"));
     rebuildRecentMenu();
+    file->addAction(tr("&Import QLab workspace…"), this, &MainWindow::importQLabWorkspace);
     file->addSeparator();
     m_actSave = file->addAction(tr("&Save"), QKeySequence::Save, this, [this]{ saveShow(); });
     file->addAction(tr("Save &As…"), QKeySequence::SaveAs, this, [this]{ saveShowAs(); });
