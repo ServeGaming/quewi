@@ -53,6 +53,9 @@ public:
 
     // Show Mode: GO stays live, programming is refused.
     void setShowModeLocked(bool locked);
+    // Collaboration: a guest's console mustn't be driven from its copy of the
+    // show (the host runs it). Non-empty = refuse every fire with this text.
+    void setFireBlocked(const QString &why) { m_fireBlocked = why; }
 
     // ── State for the main transport bar's DCA GO button ──────────────
     // MixView owns the mix list + console link, so it answers whether a DCA
@@ -132,6 +135,7 @@ private:
     QPushButton *m_importBtn   = nullptr;
     QPushButton *m_channelsBtn = nullptr;
     bool         m_showLocked  = false;
+    QString      m_fireBlocked;
 
     std::unique_ptr<mix::ConsoleLink> m_link;
 

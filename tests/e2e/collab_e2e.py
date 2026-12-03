@@ -261,6 +261,46 @@ def main():
           wait_for(lambda: (names(host) or [""])[0] == "edited after unlock", "edit after unlock"))
     print("screenshots in", shots)
 
+    # A guest's copy never runs cues itself (OSC start on the guest).
+    host.send("/quewi/panic")
+    time.sleep(0.5)
+    b.send("/quewi/cue/start", 6.0)
+    time.sleep(1.0)
+    v = b.ask("/quewi/query/playingCues", "/quewi/reply/playingCues")
+    check("a guest's copy doesn't play cues on the guest", v is not None and json.loads(v[0]) == [])
+
+    # Opening another show on a guest is refused while joined.
+    other = os.path.join(tmpdir, "other.quewi")
+    b.send("/quewi/workspace/open", other)
+    time.sleep(1.0)
+    check("a guest can't open another show while joined", names(b) == names(host))
+
+    # A wrong code leaves the joiner's own show untouched (not marked unsaved).
+    c = Remote(53614)
+    launch(53614, "--collab-join", f"127.0.0.1:{COLLAB_PORT}", "--collab-code", "000000",
+           "--collab-name", "Wrong", name="guestC")
+    wait_for(lambda: c.ask("/quewi/query/version", "/quewi/reply/version"), "C up")
+    time.sleep(2.0)
+    wv = c.ask("/quewi/query/workspace", "/quewi/reply/workspace")
+    check("a refused join leaves your own show clean",
+          wv is not None and json.loads(wv[0]).get("dirty") is False and names(c) != names(host))
+
+    # The host goes away: the guest keeps a copy that plays from the files it fetched.
+    # (Same computer: take the host's original away, as if it were elsewhere.)
+    removed = False
+    try:
+        os.remove(wav); removed = True
+    except OSError as err:
+        print("note: couldn't remove the original (", err, ")")
+    procs[0].terminate()
+    procs[0].wait(10)
+    def b_points_at_cache():
+        v = b.ask("/quewi/query/cue", "/quewi/reply/cue", 6.0)
+        p = v and json.loads(v[0]).get("filePath", "")
+        return p and p != wav and os.path.exists(p) and p
+    check("after the host stops, the copy uses the fetched audio",
+          wait_for(b_points_at_cache, "B copy file path"))
+
 
 if __name__ == "__main__":
     ok = True

@@ -18,9 +18,9 @@ file = one workspace. It contains:
   script PDF)
 - Undo history (cleared on save / open)
 
-Workspaces are single-author. Quewi doesn't try to be a
-multi-operator collaborative editor — for that, point a second
-quewi at the same machine over OSC.
+A workspace lives on one computer, but others in the building can
+join it and edit it live while that computer hosts it — see
+[Collaboration](../using-quewi/collaboration.md).
 
 ---
 

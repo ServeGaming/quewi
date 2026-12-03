@@ -2,6 +2,16 @@
 
 ## Unreleased (next version)
 
+### New
+
+- **Work on a show together during tech.** One computer hosts the show
+  (Tools → Host this show…) and others in the building join it with a
+  6-digit code (Tools → Join a show…). Everyone sees the same cue lists and
+  every edit appears on everyone's screen straight away; the host keeps the
+  only real copy, runs GO and saves. Guests fetch the show's audio files from
+  the host. Show Mode on the host makes guests read-only. See
+  [Collaboration](../using-quewi/collaboration.md).
+
 ### Fixed
 
 - **OSC replies now come from quewi's OSC port.** Replies to queries and

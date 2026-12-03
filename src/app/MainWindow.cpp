@@ -1157,12 +1157,14 @@ bool MainWindow::maybeSaveChanges()
 
 void MainWindow::newShow()
 {
+    if (collabGuestRefusesSwap()) return;
     if (!maybeSaveChanges()) return;
     resetWorkspace();
 }
 
 void MainWindow::openShow()
 {
+    if (collabGuestRefusesSwap()) return;
     if (!maybeSaveChanges()) return;
     const auto path = QFileDialog::getOpenFileName(this, tr("Open show"),
         QString(), tr("quewi shows (*.quewi);;All files (*.*)"));
@@ -1172,6 +1174,7 @@ void MainWindow::openShow()
 
 bool MainWindow::loadShowFromPath(const QString &path)
 {
+    if (collabGuestRefusesSwap()) return false;
     if (!license::stillValid()) {
         statusBar()->showMessage(tr("quewi needs a valid trial key. Restart quewi to enter one."), 6000);
         return false;
@@ -1494,6 +1497,7 @@ void MainWindow::applyTheme(const QString &name)
 
 void MainWindow::closeShow()
 {
+    if (collabGuestRefusesSwap()) return;
     if (!maybeSaveChanges()) return;
     resetWorkspace();
     rebindModel();
@@ -2365,6 +2369,7 @@ void MainWindow::rebuildRecentMenu()
 
 void MainWindow::openRecent(const QString &path)
 {
+    if (collabGuestRefusesSwap()) return;
     if (!maybeSaveChanges()) return;
     if (!QFileInfo::exists(path)) {
         statusBar()->showMessage(tr("File no longer exists: %1").arg(path), 4000);
@@ -2447,7 +2452,8 @@ void MainWindow::applyShowMode()
     const bool editLocked = m_showMode || m_collabReadOnly;
     const bool editable = !editLocked;
     if (m_inspector) m_inspector->setEnabled(editable);
-    if (m_listTabs)  m_listTabs->setEnabled(editable);
+    // A read-only guest can still move between lists to look.
+    if (m_listTabs)  m_listTabs->setEnabled(!m_showMode);
 
     // Cue list itself stays selectable + GO-able but rejects edits.
     // The lock blocks drag-reorder, external file drops, cut/paste/
@@ -2845,7 +2851,7 @@ void MainWindow::detachCueListTab(int idx)
         // thrown away.
         connect(view, &ui::CueListView::goRequested, this, [this, view, model] {
             auto *cue = view->nextCue();
-            if (!cue || !m_goEngine) return;
+            if (!cue || !m_goEngine || collabBlocksLocalFire()) return;
             m_goEngine->fire(cue);
             // Advance THIS window's playhead the same way the main list does.
             if (auto *target = m_goEngine->standbyAfter(cue)) {
@@ -3269,7 +3275,7 @@ void MainWindow::convertCue(cues::Cue *cue)
 
 void MainWindow::fireSoundboardCue(cues::Cue *c)
 {
-    if (!m_goEngine || !c) return;
+    if (!m_goEngine || !c || collabBlocksLocalFire()) return;
     // Pads play on the board's chosen output (overriding each cue's own
     // device) and, with "send to mic" on, into the virtual cable as well —
     // or only into the cable if you've chosen not to hear them yourself.
@@ -5465,6 +5471,7 @@ void MainWindow::fireCueByNumber(double number)
         statusBar()->showMessage(tr("OSC start: cue %1 is disarmed").arg(number), 3000);
         return;
     }
+    if (collabBlocksLocalFire()) return;
     if (m_goEngine) m_goEngine->fire(cue);
 }
 
@@ -5496,6 +5503,7 @@ void MainWindow::fireLinkedFor(cues::Cue *source)
         // leftover one would swallow the partner's NEXT genuine fire, so its
         // linked cue silently wouldn't follow (found by three auditors).
         if (!t->isArmed()) continue;   // GoEngine::fire would no-op
+        if (collabGuestJoined()) continue;   // a guest's copy never fires
         // Mark before firing: the mix path emits mixCueFired() synchronously,
         // so the marker must already be in place when fireLinkedFor(t) re-enters.
         m_pendingLinkFires.insert(t->id());

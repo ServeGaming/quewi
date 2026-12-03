@@ -282,6 +282,15 @@ private:
     QString collabCueLabel(const QUuid &id) const;
     bool collabGuestJoined() const;
     bool collabHosting() const;
+    // A guest's copy of the show never runs cues here: true (and says so) if
+    // this computer is joined.
+    bool collabBlocksLocalFire();
+    // New / Open / Close while joined would swap the host's show out from
+    // under the session: true (and says so) if joined.
+    bool collabGuestRefusesSwap();
+    // On leaving: point cues at the files fetched from the host, so the copy
+    // still plays here.
+    void collabKeepFetchedFiles();
     // Swap in a workspace (opened, or a host's snapshot) and rewire the views.
     void installWorkspace(std::unique_ptr<core::Workspace> fresh);
     std::unique_ptr<collab::CollabHost>      m_collabHost;

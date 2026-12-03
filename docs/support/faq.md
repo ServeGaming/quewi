@@ -50,9 +50,9 @@ good idea — audio routing gets weird (the audio plays on the
 events can be intercepted.
 
 **Multi-user editing?**
-Not built in. One quewi instance, one user. For multi-operator
-control, point a second quewi at the first over OSC — quewi can
-remote-control quewi.
+Yes, in the same building: one computer hosts the show and others
+join it over the network (Tools → Host this show… / Join a show…).
+See [Collaboration](../using-quewi/collaboration.md).
 
 ---
 

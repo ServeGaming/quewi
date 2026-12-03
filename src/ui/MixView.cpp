@@ -641,6 +641,11 @@ void MixView::applyToConsole(mix::MixCue *cue)
 bool MixView::fireCue(mix::MixCue *cue, bool fromLink)
 {
     if (!cue || !m_workspace || !m_workspace->mixShow()) return false;
+    const MixView *top = m_primary ? m_primary.data() : this;
+    if (!top->m_fireBlocked.isEmpty()) {
+        emit statusMessage(top->m_fireBlocked);
+        return false;
+    }
     if (!consoleConnected()) {
         emit statusMessage(fromLink ? tr("No console connected — linked DCA cue not fired.")
                                     : tr("No console connected."));

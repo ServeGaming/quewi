@@ -16,6 +16,7 @@
 #include "ui/CollabPanel.h"
 #include "ui/CueListView.h"
 #include "osc/OscEngine.h"
+#include "ui/MixView.h"
 #include "ui/Notifications.h"
 #include "video/VideoCue.h"
 
@@ -24,6 +25,7 @@
 #include <QMetaObject>
 #include <QPixmap>
 #include <QDockWidget>
+#include <QFileInfo>
 #include <QHostInfo>
 #include <QMenu>
 #include <QSettings>
@@ -90,6 +92,36 @@ bool MainWindow::collabGuestJoined() const
 bool MainWindow::collabHosting() const
 {
     return m_collabHost && m_collabHost->isRunning();
+}
+
+bool MainWindow::collabBlocksLocalFire()
+{
+    if (!collabGuestJoined()) return false;
+    statusBar()->showMessage(tr("Joined %1's show: cues run on the host.")
+                                 .arg(m_collabGuest->hostName()), 3000);
+    return true;
+}
+
+bool MainWindow::collabGuestRefusesSwap()
+{
+    if (!collabGuestJoined()) return false;
+    statusBar()->showMessage(tr("You're in %1's show. Leave the session first "
+                                "(Tools → Leave the session).").arg(m_collabGuest->hostName()), 5000);
+    return true;
+}
+
+void MainWindow::collabKeepFetchedFiles()
+{
+    if (!m_workspace) return;
+    for (const auto &list : m_workspace->cueLists())
+        for (int r = 0; r < list->cueCount(); ++r) {
+            auto *c = list->cueAt(r);
+            if (!c) continue;
+            const QString hostPath = c->field(QStringLiteral("filePath")).toString();
+            if (hostPath.isEmpty() || QFileInfo::exists(hostPath)) continue;
+            const QString cached = collab::CollabGuest::cachePathFor(hostPath);
+            if (QFileInfo::exists(cached)) c->setField(QStringLiteral("filePath"), cached);
+        }
 }
 
 // ── Hosting ─────────────────────────────────────────────────────────────────
@@ -355,6 +387,8 @@ void MainWindow::onGuestSnapshot()
     audio::AudioCue::setPathResolver([guest](const QString &p) { return guest->resolve(p); });
     installWorkspace(std::move(ws));
     m_currentPath.clear();
+    if (m_mixView) m_mixView->setFireBlocked(tr("Joined %1's show: the host runs the console.")
+                                                 .arg(m_collabGuest->hostName()));
     m_collabGuest->attach(m_workspace.get());
     m_workspace->undoStack()->clear();
     m_workspace->markClean();
@@ -378,7 +412,21 @@ void MainWindow::onGuestSnapshot()
 
 void MainWindow::onGuestLeft(const QString &why)
 {
+    // A join that never got as far as the host's show (wrong code, refused,
+    // no answer) leaves the user's own show exactly as it was.
+    if (!m_collabPanel->property("guest").toBool()) {
+        audio::AudioCue::setPathResolver({});
+        if (m_collabDialog) {
+            m_collabDialog->setBusy(false);
+            if (!why.isEmpty()) m_collabDialog->setStatus(why, true);
+        } else if (!why.isEmpty()) {
+            statusBar()->showMessage(tr("Couldn't join: %1").arg(why), 8000);
+        }
+        return;
+    }
+    collabKeepFetchedFiles();
     audio::AudioCue::setPathResolver({});
+    if (m_mixView) m_mixView->setFireBlocked({});
     m_hostPlaying.clear();
     if (m_model) m_model->setRunningCueIds(m_runningCueIds);
     m_collabPanel->setProperty("guest", false);

@@ -131,6 +131,7 @@ nav:
       - Lighting triggers: using-quewi/lighting-triggers.md
       - Vamps, repeats & holds: using-quewi/vamps.md
       - Matrix List (sound + lights): using-quewi/matrix-list.md
+      - Collaboration (shared shows on the network): using-quewi/collaboration.md
 
   - Cue type reference:
       - Audio cue: cue-types/audio.md
