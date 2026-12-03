@@ -2,6 +2,30 @@
 
 ## Unreleased (next version)
 
+### New
+
+- **GO buttons for each cue list.** With two or more cue lists, a GO button
+  for each one sits above the transport and fires that list's next cue without
+  switching tabs. Each list keeps its own place. Turn the buttons off, or
+  choose which transport buttons show, in **Preferences → GO buttons**.
+  [GO for each cue list →](../using-quewi/transport.md#go-for-each-cue-list)
+- **Shared outputs: who plays what.** In a shared show, the host chooses which
+  computer plays sound, video, and lighting & control cues, in
+  **Tools → Host this show…**. GO stays on the host.
+  [Who plays what →](../using-quewi/collaboration.md#who-plays-what-sharing-outputs)
+- **Computer names.** Each computer has a generated two-word name and colour,
+  shown in the bottom-right corner of the window and in the Collaboration
+  panel. Click the name to rename this computer.
+  [Each computer's name →](../using-quewi/collaboration.md#each-computers-name)
+- **Edit History.** **View → Edit History** lists every change (who, what and
+  when), newest first. Filter by person, search, and double-click to jump to
+  the cue. [Edit History →](../using-quewi/collaboration.md#edit-history)
+
+### Changed
+
+- **Object audio is switched off for now.** Its controls are hidden. Cues that
+  use it play as normal stereo cues, and their settings stay saved in the show.
+
 ### Fixed
 
 - **The Inspector keeps the width you give it.** Selecting a cue no longer

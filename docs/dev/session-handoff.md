@@ -816,6 +816,29 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
+- **Unreleased on main** (2026-12-03, no bump — Matthew decides): Matthew asked for shared outputs,
+  funny computer names, edit history toggled in View, a GO per cue list (Preferences, on by
+  default, choose which GO buttons show), and object audio parked "in a waiting room".
+  Built with agents (Sonnet: roles/identity/history + per-list GO; Fable: HistoryPanel, NameChip,
+  RolesEditor; Haiku: scouting, object-audio parking, docs) and wired by Opus in
+  `src/app/MainWindowPeople.cpp`. Design: docs/dev/collaboration.md Part 2.
+  * Roles: `core::OutputRoles` (show meta `outputs_json`), `collab::Roles` routing, GoEngine router +
+    `fireRemoteAction`, `run`/`transport`/`playing`/`cueEvent` messages. Host GO plays a cue on the
+    role's machine; targeting cues follow their target; Panic/Fade All/Pause reach role machines.
+  * Identity: `collab::Identity` (QSettings collab/machineId, collab/myName; tests isolate via
+    QUEWI_IDENTITY_FILE / setStorePath). Name chip bottom-right; people coloured by machine id.
+  * History: `core::EditHistory` + `OpsText` (describeOps); View → Edit History dock; feeds: local
+    mirror alone, CollabHost::changesApplied hosting, CollabGuest::changesReceived joined.
+  * Per-list GO: `m_listStandby` per list (tab switches keep each list's place), transport strip,
+    Preferences → GO buttons (keys transport/*). Test hooks /quewi/test/goList, addList.
+  * Object audio: `core/Features.h` kObjectAudio=false hides UI + ignores it at GO; fields stay saved.
+  * Inspector width fix (hidden stack pages / NEXT label no longer claim width).
+  Tests: 56 suites; e2e collab 34 checks (6/7 runs clean; 1 run stopped at 16, cause not found),
+  per_list_go, inspector_width, qlab import. **Not tested:** two real computers, guest audio device
+  mapping (a guest uses the show's output patches), mix/DCA cues routing (stay on host), guest
+  dropping mid-cue stalls an auto-follow, per-list GO from a guest = plain GO, windows < ~1100 px
+  wide with the Inspector clip the GO button.
+
 - **Unreleased on main** (2026-12-03): **QLab workspace import** — File → Import QLab workspace…
   (`src/app/MainWindowQLab.cpp` → `show::importQLab`, `src/show/QLabImport.*`, binary plist +
   NSKeyedArchiver reader `src/show/BinaryPlist.*`). A .qlab5 is a bplist/NSKeyedArchiver whose

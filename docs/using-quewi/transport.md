@@ -35,6 +35,21 @@ defaults in Preferences.
 
 ---
 
+## GO for each cue list
+
+When a show has two or more cue lists, a row of GO buttons appears above the
+transport: one per list, labelled with its name (for example **GO · Act 2**).
+Each button fires that list's next cue without switching tabs.
+
+Each list keeps its own place. Switching tabs no longer jumps back to the top.
+
+To turn the per-list buttons off, or to choose which transport buttons show,
+open **Preferences → GO buttons**. You can show or hide GO, DCA GO, GO Both,
+Advance, Pause, Fade All and Panic. Hiding a button doesn't disable its
+keyboard shortcut, so Space, Esc and the rest still work.
+
+---
+
 ## DCA GO
 
 If the show has a [Mix (DCA) list](mix.md), a second, smaller **DCA GO**

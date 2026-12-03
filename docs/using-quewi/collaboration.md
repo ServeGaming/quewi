@@ -56,6 +56,53 @@ has unsaved changes, quewi asks you to save it first.
 
 ---
 
+## Each computer's name
+
+Every computer has a generated two-word name, like **Lively Yak**, and a
+coloured dot. The name sits in the bottom-right corner of the window. The
+same name and colour appear in the Collaboration panel and in Edit History,
+so you can tell who made each change.
+
+Click the name in the corner to host, join, or rename this computer
+(**Rename this computer…**). The name you type when you join a show becomes
+this computer's name.
+
+---
+
+## Who plays what (sharing outputs)
+
+On a shared show, the host decides which computer plays each kind of cue. In
+**Tools → Host this show…**, choose the computer for each role:
+
+- **Sound**: audio cues, and the soundtrack of a video cue.
+- **Video**: picture cues: video, image and text cues.
+- **Lighting & control**: OSC, MIDI, MSC and light cues.
+
+By default, everything plays on the host. A cue plays on the computer that has
+its role, through that computer's own outputs. GO stays on the host.
+
+Fades, stops, pauses and other cues aimed at a cue happen where that cue
+plays. Panic, Fade All and Pause on the host reach every computer with a role.
+If the computer for a role isn't connected, the host plays it and says so.
+DCA (mix) cues still run on the host.
+
+The choice is saved in the show file. For example, one laptop on the sound
+system can play the tracks while another on the projector plays the video,
+both from the same show.
+
+---
+
+## Edit History
+
+**View → Edit History** opens a panel listing every change, with who made it,
+what changed and when. The newest change is at the top. Filter by person, or
+search for a word. Double-click a line to jump to its cue.
+
+On your own, the panel lists your edits. In a shared show, it lists everyone's.
+It covers the current session only. It isn't saved in the show.
+
+---
+
 ## While you're joined
 
 - Edit as normal. Your changes go to the host and to everyone else.
