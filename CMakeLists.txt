@@ -99,6 +99,7 @@ add_subdirectory(src/osc)
 add_subdirectory(src/midi)
 add_subdirectory(src/mix)
 add_subdirectory(src/show)
+add_subdirectory(src/collab)
 add_subdirectory(src/ui)
 add_subdirectory(src/app)
 

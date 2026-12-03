@@ -66,6 +66,10 @@ public:
     virtual QJsonObject toPayload() const;
     virtual void fromPayload(const QJsonObject &payload);
 
+    // Announce a change made by something other than setField (e.g. a whole
+    // payload swapped in by collaboration or an undo command).
+    void notifyChanged() { emitChanged(); }
+
 signals:
     // Row in the owning CueList changed; the list re-emits via cueChanged.
     void changed();

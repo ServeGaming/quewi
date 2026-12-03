@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QJsonObject>
+#include <QPointer>
 #include <QUndoCommand>
 #include <QVariant>
 #include <memory>
@@ -70,6 +72,21 @@ private:
     QString    m_field;
     QVariant   m_old;
     QVariant   m_new;
+};
+
+// Swap a cue's whole payload (a collaborator's edit arrives as the changed
+// fields merged into the full payload). Undo restores the old payload.
+class SetCuePayloadCommand : public QUndoCommand {
+public:
+    SetCuePayloadCommand(cues::Cue *cue, QJsonObject oldPayload, QJsonObject newPayload,
+                         const QString &text = {}, QUndoCommand *parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    QPointer<cues::Cue> m_cue;
+    QJsonObject m_old;
+    QJsonObject m_new;
 };
 
 // Move a cue from one row to another. Uses takeCue + insertCue so the

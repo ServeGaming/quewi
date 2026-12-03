@@ -360,19 +360,30 @@ QJsonObject AudioCue::effectChainSummary() const
     return o;
 }
 
+namespace {
+std::function<QString(const QString &)> g_pathResolver;
+}
+
+void AudioCue::setPathResolver(std::function<QString(const QString &)> fn)
+{
+    g_pathResolver = std::move(fn);
+}
+
 void AudioCue::prepare()
 {
     if (m_filePath.isEmpty()) return;
+    const QString path = g_pathResolver ? g_pathResolver(m_filePath) : m_filePath;
+    if (path.isEmpty()) return;
 
     if (!m_file) {
         m_file = std::make_shared<AudioFile>();
-        m_file->load(m_filePath);
+        m_file->load(path);
         // Bubble peak/state changes up so the inspector can repaint.
         connect(m_file.get(), &AudioFile::stateChanged,
                 this, [this](AudioFile::State) { emitChanged(); });
-    } else if (m_file->path() != m_filePath
+    } else if (m_file->path() != path
                && m_file->state() != AudioFile::State::Loading) {
-        m_file->load(m_filePath);
+        m_file->load(path);
     }
 }
 

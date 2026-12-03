@@ -10,6 +10,7 @@
 
 #include <QUuid>
 #include <QJsonObject>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -46,6 +47,14 @@ public:
     void        fromPayload(const QJsonObject &payload) override;
 
     void prepare();
+
+    // Maps the cue's stored file path to the file to actually load. Used when
+    // joining a show over the network: the path is the host's, the resolver
+    // finds a local copy ("" = not available yet, so the cue isn't loaded).
+    // Empty function = identity.
+    static void setPathResolver(std::function<QString(const QString &)> fn);
+    // Re-prepare after a file arrived (same as reloadAudio()).
+    void reloadFile() { reloadAudio(); }
 
     QString filePath()       const { return m_filePath; }
     double  gainDb()         const { return m_gainDb; }

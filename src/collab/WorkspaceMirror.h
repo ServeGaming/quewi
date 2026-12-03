@@ -8,6 +8,8 @@
 #include <QSet>
 #include <QUuid>
 
+#include "core/Workspace.h"   // QPointer<Workspace> needs the complete type
+
 namespace quewi::core { class Workspace; class CueList; }
 namespace quewi::cues { class Cue; }
 
@@ -57,6 +59,11 @@ private:
     void detachList(core::CueList *list);
     void attachCue(core::CueList *list, cues::Cue *cue);
     void onCueChanged(cues::Cue *cue);
+    void onCueInserted(core::CueList *list, int row);
+    void onCueAboutToRemove(core::CueList *list, int row);
+    void onCueRemoved(core::CueList *list, int row);
+    QJsonArray currentLists() const;
+    void applyLists(const QJsonArray &desired);
     void onListsChanged();
     void onSectionChanged(const QString &name);
     void queue(const QJsonObject &op);
@@ -73,6 +80,8 @@ private:
     QHash<QString, QJsonObject> m_lastSection; // section name → last data
     QHash<core::CueList *, QUuid> m_removing;  // aboutToRemoveCue → id, until cueRemoved
     QSet<core::CueList *> m_attached;
+    int  m_holdLists = 0;                      // >0 while applyLists() runs: one "lists" op at the end
+    QList<QUuid> m_announce;         // lists added with cues in them: send those cues once
 };
 
 } // namespace quewi::collab

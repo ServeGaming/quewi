@@ -91,6 +91,31 @@ bool EditCueFieldCommand::mergeWith(const QUndoCommand *other)
     return true;
 }
 
+SetCuePayloadCommand::SetCuePayloadCommand(cues::Cue *cue, QJsonObject oldPayload,
+                                           QJsonObject newPayload, const QString &text,
+                                           QUndoCommand *parent)
+    : QUndoCommand(parent)
+    , m_cue(cue)
+    , m_old(std::move(oldPayload))
+    , m_new(std::move(newPayload))
+{
+    setText(text.isEmpty() ? QObject::tr("Edit cue") : text);
+}
+
+void SetCuePayloadCommand::redo()
+{
+    if (!m_cue) return;
+    m_cue->fromPayload(m_new);
+    m_cue->notifyChanged();
+}
+
+void SetCuePayloadCommand::undo()
+{
+    if (!m_cue) return;
+    m_cue->fromPayload(m_old);
+    m_cue->notifyChanged();
+}
+
 MoveCueCommand::MoveCueCommand(CueList *list, int from, int to, QUndoCommand *parent)
     : QUndoCommand(parent), m_list(list), m_from(from), m_to(to)
 {
