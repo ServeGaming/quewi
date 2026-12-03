@@ -7,6 +7,7 @@
 #include <QVector>
 
 class QCheckBox;
+class QEvent;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -16,13 +17,15 @@ class QWidget;
 
 namespace quewi::ui {
 
+class RolesEditor;
+
 // Host this show… / Join a show… — one dialog, two modes. It knows nothing
 // about the network: the caller pushes plain data in through the setters and
 // acts on the signals (see docs/dev/collaboration.md).
 //
 // Host mode: the join code (big, readable across a booth), this computer's
-// name and port, what guests are allowed to do, who's connected, and Start /
-// Stop hosting. Closing the dialog does not stop hosting.
+// name and port, what guests are allowed to do, who plays what (sound, video,
+// lighting & control), who's connected, and Start / Stop hosting. Closing the dialog does not stop hosting.
 //
 // Join mode: your name, the hosts found on the network, an address field for
 // when the host isn't found, the code, and Join.
@@ -51,6 +54,9 @@ public:
     // true = hosting: shows the code, the people and Stop hosting.
     void setRunning(bool running);
     bool isRunning() const { return m_running; }
+    // "WHO PLAYS WHAT": feed it the machines and the show's assignments, and
+    // act on its assignmentChanged. Null in Join mode.
+    RolesEditor *rolesEditor() const { return m_roles; }
 
     // ── Join mode ────────────────────────────────────────────────────
     void setMyName(const QString &name);
@@ -78,6 +84,7 @@ signals:
 
 protected:
     void showEvent(QShowEvent *event) override;
+    bool event(QEvent *event) override;
 
 private:
     void fitHeight();
@@ -100,6 +107,7 @@ private:
     QLabel      *m_addressLabel = nullptr;
     QCheckBox   *m_allowEdit = nullptr;
     QCheckBox   *m_allowGo = nullptr;
+    RolesEditor *m_roles = nullptr;
     QLabel      *m_peopleHeader = nullptr;
     QListWidget *m_people = nullptr;
     QLabel      *m_peopleEmpty = nullptr;

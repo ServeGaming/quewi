@@ -1,9 +1,11 @@
 #include "ui/CollabDialog.h"
 
 #include "ui/CollabPanel.h"
+#include "ui/RolesEditor.h"
 #include "ui/Theme.h"
 
 #include <QCheckBox>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -22,6 +24,7 @@ namespace {
 
 constexpr int kCodeDigits = 6;
 constexpr int kDialogWidth = 480;
+constexpr int kPeopleHeight = 96;      // three people without scrolling
 constexpr int kHostAddressRole = Qt::UserRole;       // QString
 constexpr int kHostPortRole    = Qt::UserRole + 1;   // quint16
 constexpr int kHostKeyRole     = Qt::UserRole + 2;   // "address|port"
@@ -162,6 +165,15 @@ void CollabDialog::showEvent(QShowEvent *event)
     QDialog::showEvent(event);
 }
 
+bool CollabDialog::event(QEvent *event)
+{
+    const bool handled = QDialog::event(event);
+    // Something inside changed height (the roles editor's "isn't here" note
+    // comes and goes): stay exactly as tall as what's showing.
+    if (event->type() == QEvent::LayoutRequest && m_roles) fitHeight();
+    return handled;
+}
+
 // ───────────────────────────── Host ─────────────────────────────
 
 void CollabDialog::buildHost()
@@ -190,7 +202,7 @@ void CollabDialog::buildHost()
     m_codeCard->setStyleSheet(QStringLiteral(
         "QWidget#collabCodeCard { background:%1; border-radius:4px; }").arg(tk.bgPanel.name()));
     auto *card = new QVBoxLayout(m_codeCard);
-    card->setContentsMargins(20, 16, 20, 16);
+    card->setContentsMargins(20, 12, 20, 12);
     card->setSpacing(2);
     auto *codeCaption = caption(tr("JOIN CODE"), m_codeCard);
     codeCaption->setAlignment(Qt::AlignHCenter);
@@ -214,23 +226,39 @@ void CollabDialog::buildHost()
     // What guests may do. Usable before and during hosting.
     auto *toggles = new QVBoxLayout;
     toggles->setSpacing(4);
+    auto *checks = new QHBoxLayout;      // side by side: the dialog has to fit a laptop
+    checks->setSpacing(28);
     m_allowEdit = new QCheckBox(tr("Guests can edit"), this);
     m_allowEdit->setObjectName(QStringLiteral("collabAllowEdit"));
     m_allowEdit->setChecked(true);
     m_allowEdit->setToolTip(tr("Off: guests follow the show but can't change it."));
-    toggles->addWidget(m_allowEdit);
+    checks->addWidget(m_allowEdit);
     m_allowGo = new QCheckBox(tr("Guests can GO"), this);
     m_allowGo->setObjectName(QStringLiteral("collabAllowGo"));
     m_allowGo->setToolTip(tr("On: guests can GO and Panic on this computer."));
-    toggles->addWidget(m_allowGo);
+    checks->addWidget(m_allowGo);
+    checks->addStretch(1);
+    toggles->addLayout(checks);
     auto *goHint = quiet(tr("GO and Panic from a guest run here, on this computer. "
                             "Locking Show Mode makes every guest read-only."), this);
-    goHint->setStyleSheet(QStringLiteral("color:%1; font-size:12px; padding-left:24px;").arg(tk.ink40.name()));
+    goHint->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(tk.ink40.name()));
     toggles->addWidget(goHint);
     root->addLayout(toggles);
 
     connect(m_allowEdit, &QCheckBox::toggled, this, &CollabDialog::allowEditChanged);
     connect(m_allowGo, &QCheckBox::toggled, this, &CollabDialog::allowGoChanged);
+
+    // Which computer plays the sound, the picture, the lighting. Usable
+    // before and during hosting, like the toggles.
+    auto *rolesBox = new QVBoxLayout;
+    rolesBox->setSpacing(6);
+    auto *rolesCaption = caption(tr("WHO PLAYS WHAT"), this);
+    rolesCaption->setObjectName(QStringLiteral("collabRolesCaption"));
+    rolesBox->addWidget(rolesCaption);
+    m_roles = new RolesEditor(this);
+    rolesBox->addWidget(m_roles);
+    root->addSpacing(2);
+    root->addLayout(rolesBox);
 
     // Who's here — only while hosting.
     m_peopleHeader = caption(tr("IN THE SHOW"), this);
@@ -242,7 +270,7 @@ void CollabDialog::buildHost()
     m_people->setIconSize(QSize(20, 20));
     m_people->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_people->setTextElideMode(Qt::ElideRight);
-    m_people->setFixedHeight(132);
+    m_people->setFixedHeight(kPeopleHeight);
     m_people->setStyleSheet(QStringLiteral(
         "QListWidget::item { padding:5px 8px; }"
         "QListWidget::item:hover { background:transparent; }"));
@@ -250,7 +278,7 @@ void CollabDialog::buildHost()
     m_peopleEmpty = new QLabel(tr("No one has joined yet. Give them the code."), this);
     m_peopleEmpty->setObjectName(QStringLiteral("collabPeopleEmpty"));
     m_peopleEmpty->setAlignment(Qt::AlignCenter);
-    m_peopleEmpty->setFixedHeight(132);
+    m_peopleEmpty->setFixedHeight(kPeopleHeight);
     m_peopleEmpty->setStyleSheet(QStringLiteral("background:%1; color:%2; border-radius:4px;")
                                      .arg(tk.bgPanel.name(), tk.ink40.name()));
     root->addWidget(m_peopleEmpty);

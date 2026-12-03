@@ -1,18 +1,32 @@
 #include <QTest>
 #include <QApplication>
+#include <QAbstractItemModel>
+#include <QBrush>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
+#include <QLocale>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QStatusBar>
+#include <QVBoxLayout>
+#include <QWheelEvent>
+#include <QWidget>
 
 #include "collab/CollabTypes.h"
 #include "ui/CollabDialog.h"
 #include "ui/CollabPanel.h"
+#include "ui/HistoryPanel.h"
+#include "ui/NameChip.h"
+#include "ui/RolesEditor.h"
 #include "ui/Theme.h"
 
 using namespace quewi;
@@ -55,6 +69,35 @@ class CollabUiTests : public QObject {
     static constexpr const char *kHost = "{11111111-1111-4111-8111-111111111111}";
     static constexpr const char *kSam  = "{22222222-2222-4222-8222-222222222222}";
     static constexpr const char *kPriya = "{33333333-3333-4333-8333-333333333333}";
+
+    static QUuid id(const char *uuid) { return QUuid::fromString(QLatin1String(uuid)); }
+
+    static ui::HistoryRow edit(const char *who, const QString &name, const QString &text,
+                               const QUuid &cue = QUuid::createUuid(), int minutesAgo = 0)
+    {
+        ui::HistoryRow r;
+        r.when = QDateTime::currentDateTime().addSecs(-60 * minutesAgo);
+        r.whoId = id(who);
+        r.whoName = name;
+        r.cueId = cue;
+        r.text = text;
+        return r;
+    }
+
+    static QStringList shownEdits(QWidget &panel)
+    {
+        QStringList out;
+        const QAbstractItemModel *m = child<QListView>(panel, "historyView")->model();
+        for (int i = 0; i < m->rowCount(); ++i) out << m->index(i, 0).data().toString();
+        return out;
+    }
+
+    static QVector<ui::RolesEditor::Machine> crew(bool samHere = true, bool priyaHere = false)
+    {
+        return {{id(kHost), QStringLiteral("Brave Otter"), true, true},
+                {id(kSam), QStringLiteral("Velvet Heron"), samHere, false},
+                {id(kPriya), QStringLiteral("Quiet Lynx"), priyaHere, false}};
+    }
 
 private slots:
     // ── Host mode ────────────────────────────────────────────────────
@@ -588,7 +631,403 @@ private slots:
         QCOMPARE(spy.count(), 1);
     }
 
-    // QUEWI_RENDER_DIR=<folder>: write PNGs of both widgets with the app's
+    // ── Edit History ─────────────────────────────────────────────────
+    void historyNewestOnTop()
+    {
+        ui::HistoryPanel panel;
+        auto *empty = child<QLabel>(panel, "historyEmpty");
+        auto *view = child<QListView>(panel, "historyView");
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        QCOMPARE(panel.rowCount(), 0);
+        QVERIFY(empty->isVisible());
+        QVERIFY(!view->isVisible());
+        QCOMPARE(empty->text(), QStringLiteral("No edits yet. Changes made on this computer — and by anyone in "
+                                               "a shared session — appear here."));
+
+        panel.appendRow(edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Added cue 14 Rain")));
+        QVERIFY(view->isVisible());
+        QVERIFY(!empty->isVisible());
+        panel.appendRow(edit(kSam, QStringLiteral("Velvet Heron"), QStringLiteral("Renamed cue 12 to Storm")));
+        panel.appendRow(edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Changed the mix channels"), {}));
+        QCOMPARE(panel.rowCount(), 3);
+        QCOMPARE(panel.shownCount(), 3);
+        QCOMPARE(shownEdits(panel), (QStringList{QStringLiteral("Changed the mix channels"),
+                                                 QStringLiteral("Renamed cue 12 to Storm"),
+                                                 QStringLiteral("Added cue 14 Rain")}));
+
+        // setRows takes them in the order they happened; the newest is on top.
+        panel.setRows({edit(kSam, QStringLiteral("Velvet Heron"), QStringLiteral("first"), {}, 5),
+                       edit(kSam, QStringLiteral("Velvet Heron"), QStringLiteral("second"), {}, 1)});
+        QCOMPARE(shownEdits(panel), (QStringList{QStringLiteral("second"), QStringLiteral("first")}));
+
+        panel.clear();
+        QCOMPARE(panel.rowCount(), 0);
+        QVERIFY(empty->isVisible());
+    }
+
+    void historyFilterAndSearch()
+    {
+        ui::HistoryPanel panel;
+        auto *who = child<QComboBox>(panel, "historyPerson");
+        auto *search = child<QLineEdit>(panel, "historySearch");
+        auto *empty = child<QLabel>(panel, "historyEmpty");
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        QCOMPARE(who->count(), 1);
+        QCOMPARE(who->itemText(0), QStringLiteral("Everyone"));
+
+        panel.appendRow(edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Added cue 14 Rain")));
+        panel.appendRow(edit(kSam, QStringLiteral("Velvet Heron"), QStringLiteral("Renamed cue 12 to Storm")));
+        panel.appendRow(edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Changed gain on cue 12 Thunder")));
+        panel.appendRow(edit(kSam, QStringLiteral("Velvet Heron"), QStringLiteral("Moved cue 3")));
+
+        // Everyone, then each person seen, with their dot.
+        QCOMPARE(who->count(), 3);
+        QCOMPARE(who->itemText(1), QStringLiteral("Brave Otter"));
+        QCOMPARE(who->itemText(2), QStringLiteral("Velvet Heron"));
+        QCOMPARE(who->itemData(2).toUuid(), id(kSam));
+        QVERIFY(!who->itemIcon(1).isNull());
+
+        who->setCurrentIndex(2);
+        QCOMPARE(panel.personFilter(), id(kSam));
+        QCOMPARE(shownEdits(panel), (QStringList{QStringLiteral("Moved cue 3"),
+                                                 QStringLiteral("Renamed cue 12 to Storm")}));
+        // New edits obey the filter as they arrive.
+        panel.appendRow(edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Removed cue 9")));
+        QCOMPARE(panel.shownCount(), 2);
+        panel.appendRow(edit(kSam, QStringLiteral("Velvet Heron"), QStringLiteral("Added cue 15 Wind")));
+        QCOMPARE(panel.shownCount(), 3);
+        QCOMPARE(who->currentIndex(), 2);
+
+        // Search: any case, every word, on top of the person filter.
+        search->setText(QStringLiteral("CUE 12"));
+        QCOMPARE(shownEdits(panel), (QStringList{QStringLiteral("Renamed cue 12 to Storm")}));
+        who->setCurrentIndex(0);
+        QCOMPARE(shownEdits(panel), (QStringList{QStringLiteral("Changed gain on cue 12 Thunder"),
+                                                 QStringLiteral("Renamed cue 12 to Storm")}));
+        // A name finds that person's edits too.
+        search->setText(QStringLiteral("heron wind"));
+        QCOMPARE(shownEdits(panel), (QStringList{QStringLiteral("Added cue 15 Wind")}));
+
+        // Nothing matches: say so, and how to get back.
+        search->setText(QStringLiteral("zebra"));
+        QCOMPARE(panel.shownCount(), 0);
+        QVERIFY(empty->isVisible());
+        QVERIFY(empty->text().startsWith(QStringLiteral("No edits match")));
+        search->clear();
+        QCOMPARE(panel.shownCount(), 6);
+        QVERIFY(!empty->isVisible());
+
+        // The same from code.
+        panel.setPersonFilter(id(kHost));
+        QCOMPARE(who->currentIndex(), 1);
+        QCOMPARE(panel.shownCount(), 3);
+        panel.setSearchText(QStringLiteral("gain"));
+        QCOMPARE(panel.searchText(), QStringLiteral("gain"));
+        QCOMPARE(panel.shownCount(), 1);
+        panel.setSearchText(QString());
+        panel.setPersonFilter({});
+        QCOMPARE(panel.shownCount(), 6);
+
+        // The person filtered on has no edits after a reload: back to everyone.
+        panel.setPersonFilter(id(kSam));
+        panel.setRows({edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Added cue 1"))});
+        QCOMPARE(who->currentIndex(), 0);
+        QCOMPARE(panel.shownCount(), 1);
+    }
+
+    void historyActivatesTheCue()
+    {
+        ui::HistoryPanel panel;
+        auto *view = child<QListView>(panel, "historyView");
+        const QUuid storm = QUuid::createUuid(), rain = QUuid::createUuid();
+        panel.resize(300, 400);
+        panel.setRows({edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Added cue 14 Rain"), rain, 3),
+                       edit(kSam, QStringLiteral("Velvet Heron"), QStringLiteral("Renamed cue 12 to Storm"), storm, 2),
+                       edit(kHost, QStringLiteral("Brave Otter"), QStringLiteral("Changed the mix channels"), {}, 1)});
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        QSignalSpy spy(&panel, &ui::HistoryPanel::cueActivated);
+
+        // Double-click.
+        const QModelIndex stormRow = view->model()->index(1, 0);
+        // One click picks the row and goes nowhere; the double-click goes.
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->visualRect(stormRow).center());
+        QCOMPARE(view->currentIndex(), stormRow);
+        QCOMPARE(spy.count(), 0);
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, {}, view->visualRect(stormRow).center());
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.last().at(0).toUuid(), storm);
+
+        // Enter on the current row.
+        view->setCurrentIndex(view->model()->index(2, 0));
+        QTest::keyClick(view, Qt::Key_Return);
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.last().at(0).toUuid(), rain);
+        QTest::keyClick(view, Qt::Key_Enter);
+        QCOMPARE(spy.count(), 3);
+
+        // An edit that isn't about one cue goes nowhere.
+        view->setCurrentIndex(view->model()->index(0, 0));
+        QTest::keyClick(view, Qt::Key_Return);
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {},
+                          view->visualRect(view->model()->index(0, 0)).center());
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, {},
+                           view->visualRect(view->model()->index(0, 0)).center());
+        QCOMPARE(spy.count(), 3);
+
+        // With a filter on, it's the row you see that counts.
+        panel.setSearchText(QStringLiteral("rain"));
+        view->setCurrentIndex(view->model()->index(0, 0));
+        QTest::keyClick(view, Qt::Key_Return);
+        QCOMPARE(spy.last().at(0).toUuid(), rain);
+    }
+
+    void historyTimes()
+    {
+        const QDateTime now(QDate(2026, 12, 3), QTime(20, 15));
+        QCOMPARE(ui::HistoryPanel::timeText(QDateTime(QDate(2026, 12, 3), QTime(14, 32)), now),
+                 QStringLiteral("14:32"));
+        QCOMPARE(ui::HistoryPanel::timeText(QDateTime(QDate(2026, 12, 3), QTime(9, 5)), now),
+                 QStringLiteral("09:05"));
+        const QDate tuesday(2026, 12, 1);
+        QCOMPARE(ui::HistoryPanel::timeText(QDateTime(tuesday, QTime(14, 32)), now),
+                 QLocale().toString(tuesday, QStringLiteral("ddd")) + QStringLiteral(" 14:32"));
+        QCOMPARE(ui::HistoryPanel::timeText({}, now), QString());
+    }
+
+    void historyFiveThousandRowsIsQuick()
+    {
+        QVector<ui::HistoryRow> rows;
+        rows.reserve(5000);
+        const QUuid cue = QUuid::createUuid();
+        for (int i = 0; i < 5000; ++i) {
+            const bool sam = i % 3 == 0;
+            rows << edit(sam ? kSam : kHost, sam ? QStringLiteral("Velvet Heron") : QStringLiteral("Brave Otter"),
+                         QStringLiteral("Changed gain on cue %1 Thunder").arg(i), cue, 5000 - i);
+        }
+
+        ui::HistoryPanel panel;
+        panel.resize(300, 600);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+
+        QElapsedTimer timer;
+        timer.start();
+        panel.setRows(rows);
+        QCoreApplication::processEvents();
+        QCOMPARE(panel.rowCount(), 5000);
+        QCOMPARE(shownEdits(panel).first(), QStringLiteral("Changed gain on cue 4999 Thunder"));
+        panel.setSearchText(QStringLiteral("cue 49"));
+        QCOMPARE(panel.shownCount(), 199);                    // every number with a 49 in it
+        panel.setSearchText(QString());
+        panel.setPersonFilter(id(kSam));
+        QCOMPARE(panel.shownCount(), 1667);
+        panel.setPersonFilter({});
+        // A busy session on top of a full list: the oldest fall off the end.
+        for (int i = 0; i < 500; ++i)
+            panel.appendRow(edit(kPriya, QStringLiteral("Quiet Lynx"), QStringLiteral("Moved cue %1").arg(i)));
+        QCOMPARE(panel.rowCount(), int(ui::HistoryPanel::kMaxRows));
+        QCOMPARE(shownEdits(panel).first(), QStringLiteral("Moved cue 499"));
+        QCOMPARE(shownEdits(panel).last(), QStringLiteral("Changed gain on cue 500 Thunder"));
+        QVERIFY(!panel.grab().isNull());                      // and paint it
+        const qint64 ms = timer.elapsed();
+        qInfo("5000 rows: set, search, filter, 500 appends and a paint in %lld ms", ms);
+        QVERIFY2(ms < 1000, qPrintable(QStringLiteral("took %1 ms").arg(ms)));
+    }
+
+    // ── The name chip ────────────────────────────────────────────────
+    void nameChipSaysWhoThisIs()
+    {
+        ui::NameChip chip;
+        QSignalSpy spy(&chip, &ui::NameChip::clicked);
+        chip.setName(QStringLiteral("Brave Otter"));
+        chip.setColor(ui::CollabPanel::colorFor(id(kHost)));
+        QCOMPARE(chip.name(), QStringLiteral("Brave Otter"));
+        QCOMPARE(chip.color(), ui::CollabPanel::colorFor(id(kHost)));
+        QCOMPARE(chip.text(), QStringLiteral("Brave Otter"));
+        QCOMPARE(chip.toolTip(),
+                 QStringLiteral("This computer is Brave Otter. Others in a shared show see this name."));
+        QVERIFY(chip.sizeHint().height() <= 24);              // sits in a status bar
+        const int alone = chip.sizeHint().width();
+
+        chip.setSessionText(QStringLiteral("Hosting"));
+        QCOMPARE(chip.sessionText(), QStringLiteral("Hosting"));
+        QCOMPARE(chip.text(), QStringLiteral("Brave Otter · Hosting"));
+        QVERIFY(chip.sizeHint().width() > alone);
+        // "· Joined …" with the dot already on it reads the same.
+        chip.setSessionText(QStringLiteral("· Joined Sam's MacBook"));
+        QCOMPARE(chip.text(), QStringLiteral("Brave Otter · Joined Sam's MacBook"));
+        chip.setSessionText(QString());
+        QCOMPARE(chip.text(), QStringLiteral("Brave Otter"));
+        QCOMPARE(chip.sizeHint().width(), alone);
+
+        // A very long name can't push the status bar around.
+        chip.setName(QString(200, QLatin1Char('W')));
+        QVERIFY(chip.sizeHint().width() <= 340);
+        chip.setName(QStringLiteral("Brave Otter"));
+
+        chip.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&chip));
+        QTest::mouseClick(&chip, Qt::LeftButton);
+        QCOMPARE(spy.count(), 1);
+        QTest::mouseClick(&chip, Qt::RightButton);
+        QCOMPARE(spy.count(), 1);
+        QTest::keyClick(&chip, Qt::Key_Space);
+        QTest::keyClick(&chip, Qt::Key_Return);
+        QCOMPARE(spy.count(), 3);
+    }
+
+    // ── Who plays what ───────────────────────────────────────────────
+    void rolesListMachinesAndGreyTheAbsent()
+    {
+        ui::RolesEditor ed;
+        QCOMPARE(ui::RolesEditor::roles(), (QStringList{QStringLiteral("sound"), QStringLiteral("video"),
+                                                        QStringLiteral("control")}));
+        QCOMPARE(child<QLabel>(ed, "rolesLabel_sound")->text(), QStringLiteral("Sound"));
+        QCOMPARE(child<QLabel>(ed, "rolesLabel_video")->text(), QStringLiteral("Video (picture)"));
+        QCOMPARE(child<QLabel>(ed, "rolesLabel_control")->text(), QStringLiteral("Lighting & control"));
+        QCOMPARE(child<QLabel>(ed, "rolesExplain")->text(),
+                 QStringLiteral("GO stays on this computer; each cue plays on the computer that has its role."));
+
+        // Before anyone is known: just this computer.
+        auto *sound = child<QComboBox>(ed, "rolesCombo_sound");
+        QCOMPARE(sound->count(), 1);
+        QCOMPARE(sound->itemText(0), QStringLiteral("This computer"));
+
+        ed.setMachines(crew());
+        for (const char *name : {"rolesCombo_sound", "rolesCombo_video", "rolesCombo_control"}) {
+            auto *combo = child<QComboBox>(ed, name);
+            QCOMPARE(combo->count(), 3);
+            QCOMPARE(combo->itemText(0), QStringLiteral("This computer (Brave Otter)"));
+            QVERIFY(combo->itemData(0).toUuid().isNull());
+            QCOMPARE(combo->itemText(1), QStringLiteral("Velvet Heron"));
+            QCOMPARE(combo->itemData(1).toUuid(), id(kSam));
+            QCOMPARE(combo->itemText(2), QStringLiteral("Quiet Lynx — not here"));
+            QCOMPARE(combo->itemData(2).toUuid(), id(kPriya));
+            // Here: the theme's ink. Not here: greyed.
+            const QColor grey = ui::Theme::tokens().ink40;
+            QCOMPARE(combo->itemData(2, Qt::ForegroundRole).value<QBrush>().color(), grey);
+            QVERIFY(!combo->itemData(1, Qt::ForegroundRole).isValid());
+            QCOMPARE(combo->currentIndex(), 0);
+        }
+
+        // They arrive: the grey goes.
+        ed.setMachines(crew(true, true));
+        QCOMPARE(sound->itemText(2), QStringLiteral("Quiet Lynx"));
+        QVERIFY(!sound->itemData(2, Qt::ForegroundRole).isValid());
+    }
+
+    void rolesReportWhatTheUserPicks()
+    {
+        ui::RolesEditor ed;
+        ed.setMachines(crew());
+        auto *sound = child<QComboBox>(ed, "rolesCombo_sound");
+        auto *video = child<QComboBox>(ed, "rolesCombo_video");
+        auto *control = child<QComboBox>(ed, "rolesCombo_control");
+        auto *note = child<QLabel>(ed, "rolesNote");
+        QSignalSpy spy(&ed, &ui::RolesEditor::assignmentChanged);
+
+        // From code: shown, not reported back.
+        ed.setAssignment(QStringLiteral("sound"), id(kSam));
+        QCOMPARE(sound->currentIndex(), 1);
+        QCOMPARE(ed.assignment(QStringLiteral("sound")), id(kSam));
+        ed.setMachines(crew());                       // people lists refresh all the time
+        QCOMPARE(sound->currentIndex(), 1);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(note->isHidden());
+
+        // The user picks.
+        video->setCurrentIndex(1);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.last().at(0).toString(), QStringLiteral("video"));
+        QCOMPARE(spy.last().at(1).toUuid(), id(kSam));
+        control->setCurrentIndex(2);
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.last().at(0).toString(), QStringLiteral("control"));
+        QCOMPARE(spy.last().at(1).toUuid(), id(kPriya));
+        // Set to someone who isn't here: allowed, and it says what happens.
+        QVERIFY(!note->isHidden());
+        QVERIFY(note->text().contains(QStringLiteral("Quiet Lynx")));
+        QVERIFY(note->text().contains(QStringLiteral("this computer")));
+
+        // Back to this computer = the null id.
+        sound->setCurrentIndex(0);
+        QCOMPARE(spy.count(), 3);
+        QCOMPARE(spy.last().at(0).toString(), QStringLiteral("sound"));
+        QVERIFY(spy.last().at(1).toUuid().isNull());
+        QVERIFY(ed.assignment(QStringLiteral("sound")).isNull());
+
+        // A wheel over a closed menu changes nothing.
+        QWheelEvent wheel(QPointF(5, 5), video->mapToGlobal(QPointF(5, 5)), {}, QPoint(0, -120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(video, &wheel);
+        QCOMPARE(video->currentIndex(), 1);
+        QCOMPARE(spy.count(), 3);
+
+        // They come back: the note goes.
+        ed.setMachines(crew(true, true));
+        QVERIFY(note->isHidden());
+        QCOMPARE(control->currentIndex(), 2);
+        QCOMPARE(spy.count(), 3);
+
+        // The host's own id means this computer; an unknown role is ignored.
+        ed.setAssignment(QStringLiteral("video"), id(kHost));
+        QCOMPARE(video->currentIndex(), 0);
+        QVERIFY(ed.assignment(QStringLiteral("video")).isNull());
+        ed.setAssignment(QStringLiteral("smoke"), id(kSam));
+        QVERIFY(ed.assignment(QStringLiteral("smoke")).isNull());
+
+        // A machine the show names but nobody has seen: the choice is kept.
+        const QUuid stranger = QUuid::createUuid();
+        ed.setAssignment(QStringLiteral("sound"), stranger);
+        QCOMPARE(ed.assignment(QStringLiteral("sound")), stranger);
+        QCOMPARE(sound->currentData().toUuid(), stranger);
+        QVERIFY(sound->currentText().endsWith(QStringLiteral("— not here")));
+        QVERIFY(!note->isHidden());
+        QCOMPARE(spy.count(), 3);
+    }
+
+    void hostDialogHasTheRolesEditor()
+    {
+        ui::CollabDialog host(ui::CollabDialog::Mode::Host);
+        ui::RolesEditor *ed = host.rolesEditor();
+        QVERIFY(ed);
+        QVERIFY(host.isAncestorOf(ed));
+        QCOMPARE(child<QLabel>(host, "collabRolesCaption")->text(), QStringLiteral("WHO PLAYS WHAT"));
+        // There before hosting starts and while it runs.
+        QVERIFY(!ed->isHidden());
+        host.setRunning(true);
+        QVERIFY(!ed->isHidden());
+
+        ed->setMachines(crew());
+        QSignalSpy spy(ed, &ui::RolesEditor::assignmentChanged);
+        child<QComboBox>(host, "rolesCombo_sound")->setCurrentIndex(1);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.last().at(1).toUuid(), id(kSam));
+
+        ui::CollabDialog join(ui::CollabDialog::Mode::Join);
+        QVERIFY(!join.rolesEditor());
+    }
+
+    void panelRolesLine()
+    {
+        ui::CollabPanel panel;
+        auto *line = child<QLabel>(panel, "collabRolesLine");
+        auto *block = child<QWidget>(panel, "collabRolesBlock");
+        QVERIFY(block->isHidden());
+        const QString text = QStringLiteral("Sound: Brave Otter · Video: this computer · Control: this computer");
+        panel.setRolesLine(text);
+        QVERIFY(!block->isHidden());
+        QCOMPARE(panel.rolesLine(), text);
+        // Same words on screen (spaces inside a part don't break).
+        QCOMPARE(line->text().replace(QChar(0x00A0), QLatin1Char(' ')), text);
+        panel.setRolesLine(QString());
+        QVERIFY(block->isHidden());
+    }
+
+    // QUEWI_RENDER_DIR=<folder>: write PNGs of the widgets with the app's
     // theme, to check the look.
     void renderForLooking()
     {
@@ -670,6 +1109,126 @@ private slots:
             s.playing.clear();
             joined.setHostState(s, cueLabel);
             save(joined, "panel-joined-locked.png");
+        }
+
+        // ── Part 2: who plays what, the name chip, the edit history ──
+        {
+            ui::CollabDialog dlg(ui::CollabDialog::Mode::Host);
+            dlg.rolesEditor()->setMachines(crew());
+            save(dlg, "host-roles-idle.png");
+            dlg.setCode(QStringLiteral("482913"));
+            dlg.setAddressLine(QStringLiteral("Brave Otter · 192.168.1.20 · port 53560"));
+            dlg.setRunning(true);
+            dlg.setPeople({person(kHost, QStringLiteral("Brave Otter"), true),
+                           person(kSam, QStringLiteral("Velvet Heron"))});
+            dlg.rolesEditor()->setAssignment(QStringLiteral("video"), id(kSam));
+            save(dlg, "host-roles-running.png");
+            dlg.rolesEditor()->setAssignment(QStringLiteral("sound"), id(kPriya));
+            QCoreApplication::processEvents();
+            save(dlg, "host-roles-absent.png");
+            qInfo("host dialog with roles: %d x %d", dlg.width(), dlg.height());
+
+            auto *combo = child<QComboBox>(dlg, "rolesCombo_video");
+            combo->showPopup();
+            QCoreApplication::processEvents();
+            QVERIFY(combo->view()->window()->grab().save(QDir(dir).filePath(QStringLiteral("roles-menu.png"))));
+            combo->hidePopup();
+        }
+        {
+            QWidget card;
+            card.setStyleSheet(QStringLiteral("background:%1;").arg(ui::Theme::tokens().bgDeep.name()));
+            auto *lay = new QVBoxLayout(&card);
+            lay->setContentsMargins(20, 16, 20, 16);
+            auto *ed = new ui::RolesEditor(&card);
+            ed->setMachines(crew());
+            ed->setAssignment(QStringLiteral("sound"), id(kSam));
+            ed->setAssignment(QStringLiteral("video"), id(kPriya));
+            ed->setAssignment(QStringLiteral("control"), id(kPriya));
+            lay->addWidget(ed);
+            card.resize(440, card.sizeHint().height());
+            save(card, "roles-editor.png");
+        }
+        {
+            // The chip where it lives: the right corner of a status bar.
+            const auto bar = [&](const QString &session, const char *file) {
+                QStatusBar status;
+                status.setSizeGripEnabled(false);
+                status.showMessage(QStringLiteral("Saved Into the Woods"));
+                auto *chip = new ui::NameChip(&status);
+                chip->setName(QStringLiteral("Brave Otter"));
+                chip->setColor(ui::CollabPanel::colorFor(id(kHost)));
+                chip->setSessionText(session);
+                status.addPermanentWidget(chip);
+                status.setFocusPolicy(Qt::StrongFocus);
+                status.setFocus();                 // the chip isn't where the keyboard is
+                status.resize(520, status.sizeHint().height());
+                save(status, file);
+                qInfo("chip: %d x %d", chip->width(), chip->height());
+            };
+            bar(QString(), "chip-alone.png");
+            bar(QStringLiteral("Hosting"), "chip-hosting.png");
+            bar(QStringLiteral("Joined Sam's MacBook"), "chip-joined.png");
+        }
+        {
+            ui::HistoryPanel empty;
+            empty.resize(300, 360);
+            save(empty, "history-empty.png");
+
+            const QUuid c = QUuid::createUuid();
+            const QDateTime now = QDateTime::currentDateTime();
+            const auto at = [&](const char *who, const QString &name, const QString &text, int minutesAgo,
+                                bool aboutCue = true) {
+                ui::HistoryRow r = edit(who, name, text, aboutCue ? c : QUuid());
+                r.when = now.addSecs(-60 * minutesAgo);
+                return r;
+            };
+            const QString otter = QStringLiteral("Brave Otter"), heron = QStringLiteral("Velvet Heron"),
+                          lynx = QStringLiteral("Quiet Lynx");
+            QVector<ui::HistoryRow> rows{
+                at(kHost, otter, QStringLiteral("Added cue 1 House music"), 60 * 26),
+                at(kHost, otter, QStringLiteral("Renamed list Main to Act 1"), 60 * 25, false),
+                at(kSam, heron, QStringLiteral("Added cue 14 Rain"), 95),
+                at(kSam, heron, QStringLiteral("Changed the fade on cue 14 Rain"), 94),
+                at(kPriya, lynx, QStringLiteral("Changed the picture on cue 20 Forest projection, wide"), 61),
+                at(kHost, otter, QStringLiteral("Moved cue 3"), 40),
+                at(kHost, otter, QStringLiteral("Changed the mix channels"), 33, false),
+                at(kSam, heron, QStringLiteral("Removed cue 9"), 21),
+                at(kPriya, lynx, QStringLiteral("Changed the target of cue 22"), 12),
+                at(kHost, otter, QStringLiteral("Changed gain on cue 12 Thunder"), 6),
+                at(kSam, heron, QStringLiteral("Renamed cue 12 to Storm"), 2),
+                at(kHost, otter, QStringLiteral("Changed gain on cue 12 Storm"), 0)};
+
+            ui::HistoryPanel panel;
+            panel.resize(300, 520);
+            panel.setRows(rows);
+            child<QListView>(panel, "historyView")->setCurrentIndex(
+                child<QListView>(panel, "historyView")->model()->index(1, 0));
+            save(panel, "history.png");
+            panel.resize(520, 520);
+            save(panel, "history-wide.png");
+            panel.resize(300, 520);
+            panel.setPersonFilter(id(kSam));
+            panel.setSearchText(QStringLiteral("cue 14"));
+            save(panel, "history-filtered.png");
+            panel.setSearchText(QStringLiteral("smoke machine"));
+            save(panel, "history-no-match.png");
+
+            auto *who = child<QComboBox>(panel, "historyPerson");
+            who->showPopup();
+            QCoreApplication::processEvents();
+            QVERIFY(who->view()->window()->grab().save(QDir(dir).filePath(QStringLiteral("history-menu.png"))));
+            who->hidePopup();
+        }
+        {
+            ui::CollabPanel hosting;
+            hosting.setSessionLine(QStringLiteral("Hosting · code 482913"));
+            hosting.setLeaveText(QStringLiteral("Stop hosting"));
+            hosting.setPeople({person(kHost, QStringLiteral("Brave Otter"), true),
+                               person(kSam, QStringLiteral("Velvet Heron")),
+                               person(kPriya, QStringLiteral("Quiet Lynx"))}, {});
+            hosting.setRolesLine(QStringLiteral("Sound: Velvet Heron · Video: Quiet Lynx · Control: this computer"));
+            hosting.resize(280, 420);
+            save(hosting, "panel-roles.png");
         }
     }
 };
