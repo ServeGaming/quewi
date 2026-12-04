@@ -970,6 +970,14 @@ void MainWindow::buildMenus()
         light->setText(tr("&Lighting panel"));
         viewMenu->addAction(light);
     }
+    if (m_activePanel) {
+        // Same switch as the ACTIVE strip's own "Waveform" button.
+        auto *wave = viewMenu->addAction(tr("&Waveforms in Active Strip"));
+        wave->setCheckable(true);
+        wave->setChecked(m_activePanel->waveformMode());
+        connect(wave, &QAction::toggled, m_activePanel, &ui::ActiveCuesPanel::setWaveformMode);
+        connect(m_activePanel, &ui::ActiveCuesPanel::waveformModeChanged, wave, &QAction::setChecked);
+    }
     setupPeople(viewMenu);   // Edit History dock + the name chip (MainWindowPeople.cpp)
     viewMenu->addAction(tr("&Reset panel layout"), this,
                        &MainWindow::resetLayout);

@@ -3,6 +3,7 @@
 #include "ui/Theme.h"
 #include "audio/AudioCue.h"
 #include "audio/AudioEngine.h"
+#include "audio/AudioFile.h"
 #include "core/CueList.h"
 #include "core/Workspace.h"
 #include "cues/Cue.h"
@@ -14,13 +15,17 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSet>
+#include <QSettings>
 #include <QTimer>
+#include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
+#include <tuple>
 
 namespace {
 // N-channel peak meter with held-peak decay. Linear input (0..1+),
@@ -223,6 +228,146 @@ private:
     int    m_hoverX   = -1;
     std::function<void(double)> m_seek;
 };
+
+// Live waveform with a playhead — the ACTIVE strip's alternative to the
+// SeekBar (header toggle / View → Waveforms in Active Strip). Draws the
+// file's peak overview between `start` (the cue's trim in) and `end` (where
+// the voice stops); the part already played is amber, the rest dim. Click or
+// drag anywhere to jump there — same seek path as the bar, so it's just as
+// safe mid-show. The envelope is cached per width and only rebuilt when the
+// width, range or decoded length changes, so the 30 Hz refresh only moves the
+// playhead.
+class LiveWave : public QWidget {
+public:
+    explicit LiveWave(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setCursor(Qt::PointingHandCursor);
+        setMouseTracking(true);
+        setMinimumWidth(120);
+        setFixedHeight(48);
+    }
+    void onSeek(std::function<void(double seconds)> cb) { m_seek = std::move(cb); }
+    void setFile(std::shared_ptr<quewi::audio::AudioFile> f)
+    {
+        if (f == m_file) return;
+        m_file = std::move(f);
+        m_cacheKey = {};
+        update();
+    }
+    void setRange(double start, double end)
+    {
+        if (qFuzzyCompare(start + 1.0, m_start + 1.0) && qFuzzyCompare(end + 1.0, m_end + 1.0)) return;
+        m_start = start;
+        m_end = end;
+        m_cacheKey = {};
+        update();
+    }
+    void setPosition(double sec)
+    {
+        if (std::abs(sec - m_pos) < 1e-3) return;
+        m_pos = sec;
+        update();
+    }
+    bool usable() const { return m_file && m_end > m_start && !m_file->peaks().empty(); }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        const auto &tk = quewi::ui::Theme::tokens();
+        QPainter p(this);
+        const int W = width(), H = height();
+        p.fillRect(rect(), tk.bgRow);
+        if (!usable()) {
+            p.setPen(tk.ink40);
+            p.drawText(rect(), Qt::AlignCenter, tr("No waveform yet"));
+            return;
+        }
+        rebuild();
+        const double span = m_end - m_start;
+        const int playX = std::clamp(int((m_pos - m_start) / span * W), 0, W);
+        const int mid = H / 2;
+        const double halfH = std::max(1.0, H / 2.0 - 2.0);
+        QColor played = tk.warn;
+        QColor ahead = tk.ink40;
+        for (int x = 0; x < W && x < int(m_env.size()); ++x) {
+            const int half = std::max(1, int(m_env[size_t(x)] * halfH));
+            p.setPen(x < playX ? played : ahead);
+            p.drawLine(x, mid - half, x, mid + half);
+        }
+        if (m_hoverX >= 0) {
+            QColor hover = tk.ink60;
+            hover.setAlpha(150);
+            p.setPen(QPen(hover, 1));
+            p.drawLine(m_hoverX, 0, m_hoverX, H);
+        }
+        p.setPen(QPen(tk.ink100, 2));
+        p.drawLine(playX, 0, playX, H);
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() != Qt::LeftButton || !usable()) return;
+        m_dragging = true;
+        emitSeek(e->position().x());
+    }
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        m_hoverX = usable() ? int(e->position().x()) : -1;
+        if (m_dragging && (e->buttons() & Qt::LeftButton)) emitSeek(e->position().x());
+        update();
+    }
+    void mouseReleaseEvent(QMouseEvent *) override { m_dragging = false; }
+    void leaveEvent(QEvent *) override { m_hoverX = -1; update(); }
+
+private:
+    void emitSeek(double x)
+    {
+        if (!m_seek) return;
+        const double frac = std::clamp(x / std::max(1, width()), 0.0, 1.0);
+        m_seek(m_start + frac * (m_end - m_start));
+    }
+    // One max-abs value per pixel column across [m_start, m_end).
+    void rebuild()
+    {
+        const auto &peaks = m_file->peaks();
+        const int chans = std::max(1, m_file->channelCount());
+        const int rate = m_file->sampleRate();
+        const auto key = std::make_tuple(width(), peaks.size(), m_start, m_end);
+        if (key == m_cacheKey && !m_env.empty()) return;
+        m_cacheKey = key;
+        const int W = width();
+        m_env.assign(size_t(std::max(0, W)), 0.f);
+        if (rate <= 0) return;
+        const qint64 rows = qint64(peaks.size()) / chans;
+        const double rowsPerSec = double(rate) / quewi::audio::AudioFile::kPeakBlock;
+        float top = 0.f;
+        for (int x = 0; x < W; ++x) {
+            const double t0 = m_start + (double(x) / W) * (m_end - m_start);
+            const double t1 = m_start + (double(x + 1) / W) * (m_end - m_start);
+            const qint64 r0 = std::clamp<qint64>(qint64(t0 * rowsPerSec), 0, rows);
+            const qint64 r1 = std::clamp<qint64>(qint64(t1 * rowsPerSec), r0, rows);
+            float pk = 0.f;
+            for (qint64 r = r0; r <= r1 && r < rows; ++r)
+                for (int c = 0; c < chans; ++c)
+                    pk = std::max(pk, peaks[size_t(r * chans + c)]);
+            m_env[size_t(x)] = pk;
+            top = std::max(top, pk);
+        }
+        // Quiet tracks still read: scale so the loudest column nearly fills
+        // the row (never louder than full scale would draw).
+        if (top > 0.f && top < 1.f) {
+            const float gain = std::min(4.f, 0.95f / top);
+            for (auto &v : m_env) v = std::min(1.f, v * gain);
+        }
+    }
+
+    std::shared_ptr<quewi::audio::AudioFile> m_file;
+    double m_start = 0.0, m_end = 0.0, m_pos = 0.0;
+    std::vector<float> m_env;
+    std::tuple<int, size_t, double, double> m_cacheKey{};
+    bool m_dragging = false;
+    int  m_hoverX = -1;
+    std::function<void(double)> m_seek;
+};
 } // namespace
 
 namespace quewi::ui {
@@ -252,6 +397,13 @@ public:
             m_engine->seek(m_voiceId, frac * m_duration);
         });
 
+        m_wave = new LiveWave(this);
+        m_wave->setObjectName(QStringLiteral("activeCueWave"));
+        m_wave->onSeek([this](double sec) {
+            if (m_engine) m_engine->seek(m_voiceId, sec);
+        });
+        m_wave->hide();
+
         m_time = new QLabel(QStringLiteral("0:00 / 0:00"), this);
         m_time->setStyleSheet(QStringLiteral("color:%1; font-size:11px;")
                                   .arg(Theme::tokens().ink60.name()));
@@ -274,18 +426,33 @@ public:
 
         lay->addWidget(m_name, 1);
         lay->addWidget(m_bar, 2);
+        lay->addWidget(m_wave, 2);
         lay->addWidget(m_time);
         lay->addWidget(m_meter);
         lay->addWidget(m_meta);
         lay->addWidget(m_stop);
     }
 
-    void update(const audio::ActiveVoice &v, const QString &label)
+    // Waveform instead of the bar; `height` is the waveform's height (it
+    // shrinks as more tracks play — ActiveCuesPanel::waveHeightFor).
+    void setWaveMode(bool on, int height)
+    {
+        m_waveMode = on;
+        m_wave->setFixedHeight(height);
+        showWaveOrBar();
+    }
+
+    void update(const audio::ActiveVoice &v, const QString &label,
+                std::shared_ptr<audio::AudioFile> file, double trimIn)
     {
         m_name->setText(label);
         const double pos = v.positionSeconds;
         const double dur = v.durationSeconds;
         m_duration = dur;
+        m_wave->setFile(std::move(file));
+        m_wave->setRange(std::clamp(trimIn, 0.0, std::max(0.0, dur)), dur);
+        m_wave->setPosition(pos);
+        showWaveOrBar();
         if (dur > 0.0) {
             m_bar->setBusy(false);
             m_bar->setEnabledLook(true);
@@ -315,6 +482,15 @@ public:
     quint64 voiceId() const { return m_voiceId; }
 
 private:
+    // A loop, a still-decoding voice or one with no file keeps the bar even
+    // in waveform mode — there's nothing honest to draw.
+    void showWaveOrBar()
+    {
+        const bool wave = m_waveMode && m_duration > 0.0 && m_wave->usable();
+        m_wave->setVisible(wave);
+        m_bar->setVisible(!wave);
+    }
+
     static QString formatTime(double seconds)
     {
         if (seconds < 0) seconds = 0;
@@ -333,6 +509,8 @@ private:
     audio::AudioEngine *m_engine;
     QLabel       *m_name = nullptr;
     SeekBar      *m_bar  = nullptr;
+    LiveWave     *m_wave = nullptr;
+    bool          m_waveMode = false;
     QLabel       *m_time = nullptr;
     QLabel       *m_meta = nullptr;
     PeakMeter    *m_meter = nullptr;
@@ -348,9 +526,21 @@ ActiveCuesPanel::ActiveCuesPanel(QWidget *parent)
     outer->setContentsMargins(12, 8, 12, 8);
     outer->setSpacing(4);
 
+    auto *headerRow = new QHBoxLayout();
+    headerRow->setContentsMargins(0, 0, 0, 0);
     auto *header = new QLabel(tr("ACTIVE"), this);
     header->setObjectName(QStringLiteral("activeCuesHeader"));
-    outer->addWidget(header);
+    headerRow->addWidget(header);
+    headerRow->addStretch(1);
+    m_viewToggle = new QToolButton(this);
+    m_viewToggle->setObjectName(QStringLiteral("activeViewToggle"));
+    m_viewToggle->setCheckable(true);
+    m_viewToggle->setAutoRaise(true);
+    m_viewToggle->setText(tr("Waveform"));
+    m_viewToggle->setToolTip(tr("Show a live waveform for each playing track instead of the bar — click it to jump to that spot"));
+    connect(m_viewToggle, &QToolButton::toggled, this, &ActiveCuesPanel::setWaveformMode);
+    headerRow->addWidget(m_viewToggle);
+    outer->addLayout(headerRow);
 
     m_rows = new QVBoxLayout();
     m_rows->setContentsMargins(0, 0, 0, 0);
@@ -364,9 +554,45 @@ ActiveCuesPanel::ActiveCuesPanel(QWidget *parent)
     m_timer->start();
 
     setMinimumHeight(72);
+
+    m_waveMode = QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"))
+                     .value(QStringLiteral("ui/activeWaveform"), false).toBool();
+    m_viewToggle->setChecked(m_waveMode);
 }
 
 ActiveCuesPanel::~ActiveCuesPanel() = default;
+
+void ActiveCuesPanel::setWaveformMode(bool on)
+{
+    if (m_viewToggle->isChecked() != on) m_viewToggle->setChecked(on);  // re-enters
+    if (on == m_waveMode) return;
+    m_waveMode = on;
+    QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"))
+        .setValue(QStringLiteral("ui/activeWaveform"), on);
+    m_laidOutRows = -1;
+    applyRowLayout();
+    emit waveformModeChanged(on);
+}
+
+int ActiveCuesPanel::waveHeightFor(int rows)
+{
+    // One track gets a proper look; a busy moment (six cues overlapping)
+    // still fits without pushing the cue list off the screen.
+    if (rows <= 1) return 64;
+    if (rows == 2) return 48;
+    if (rows == 3) return 38;
+    if (rows == 4) return 30;
+    return std::max(18, 120 / rows);
+}
+
+void ActiveCuesPanel::applyRowLayout()
+{
+    const int n = int(m_rowMap.size());
+    if (n == m_laidOutRows) return;
+    m_laidOutRows = n;
+    const int h = waveHeightFor(n);
+    for (auto *r : std::as_const(m_rowMap)) r->setWaveMode(m_waveMode, h);
+}
 
 void ActiveCuesPanel::setAudioEngine(audio::AudioEngine *engine)
 {
@@ -378,23 +604,26 @@ void ActiveCuesPanel::setWorkspace(core::Workspace *workspace)
     m_workspace = workspace;
 }
 
-QString ActiveCuesPanel::cueLabelForVoice(quint64 voiceId) const
+cues::Cue *ActiveCuesPanel::cueForVoice(quint64 voiceId) const
 {
-    if (!m_workspace) return tr("Voice %1").arg(voiceId);
+    if (!m_workspace) return nullptr;
     auto *list = m_workspace->activeCueList();
-    if (!list) return tr("Voice %1").arg(voiceId);
+    if (!list) return nullptr;
     for (int row = 0; row < list->cueCount(); ++row) {
         // An audio cue, or a video cue whose soundtrack this is.
         auto *c = list->cueAt(row);
-        if (auto *ac = video::VideoCue::audioOf(c)) {
-            if (ac->currentVoiceId() == voiceId) {
-                const auto name = c->name().isEmpty() ? c->typeName() : c->name();
-                return QStringLiteral("%1  %2")
-                    .arg(QString::number(c->number(), 'f', 2), name);
-            }
-        }
+        if (auto *ac = video::VideoCue::audioOf(c); ac && ac->currentVoiceId() == voiceId)
+            return c;
     }
-    return tr("Voice %1").arg(voiceId);
+    return nullptr;
+}
+
+QString ActiveCuesPanel::cueLabelForVoice(quint64 voiceId) const
+{
+    auto *c = cueForVoice(voiceId);
+    if (!c) return tr("Voice %1").arg(voiceId);
+    const auto name = c->name().isEmpty() ? c->typeName() : c->name();
+    return QStringLiteral("%1  %2").arg(QString::number(c->number(), 'f', 2), name);
 }
 
 ActiveCuesPanel::Row *ActiveCuesPanel::findOrCreateRow(quint64 voiceId)
@@ -404,6 +633,8 @@ ActiveCuesPanel::Row *ActiveCuesPanel::findOrCreateRow(quint64 voiceId)
     auto *r = new Row(voiceId, m_engine.data(), this);
     m_rows->addWidget(r);
     m_rowMap.insert(voiceId, r);
+    r->setWaveMode(m_waveMode, waveHeightFor(int(m_rowMap.size())));
+    m_laidOutRows = -1;   // re-size everyone on this tick
     return r;
 }
 
@@ -425,23 +656,14 @@ void ActiveCuesPanel::refresh()
     for (const auto &v : voices) {
         live.insert(v.id);
         auto *row = findOrCreateRow(v.id);
-        row->update(v, cueLabelForVoice(v.id));
+        auto *cue = cueForVoice(v.id);
+        auto *ac = cue ? video::VideoCue::audioOf(cue) : nullptr;
+        const QString label = cue ? cueLabelForVoice(v.id) : tr("Voice %1").arg(v.id);
+        row->update(v, label, ac ? ac->audioFile() : nullptr, ac ? ac->trimInSeconds() : 0.0);
         // Map voice → cue id for the cue-list state column + meters.
-        if (m_workspace) {
-            auto *list = m_workspace->activeCueList();
-            if (list) {
-                for (int i = 0; i < list->cueCount(); ++i) {
-                    auto *c = list->cueAt(i);
-                    if (auto *ac = video::VideoCue::audioOf(c)) {
-                        if (ac->currentVoiceId() == v.id) {
-                            runningCueIds.insert(c->id());
-                            peakByCue.insert(c->id(),
-                                             { v.peakLeft, v.peakRight });
-                            break;
-                        }
-                    }
-                }
-            }
+        if (cue) {
+            runningCueIds.insert(cue->id());
+            peakByCue.insert(cue->id(), { v.peakLeft, v.peakRight });
         }
     }
     emit runningCueIdsChanged(runningCueIds);
@@ -455,6 +677,7 @@ void ActiveCuesPanel::refresh()
     for (auto id : toDrop) {
         if (auto *r = m_rowMap.take(id)) r->deleteLater();
     }
+    applyRowLayout();   // waveforms shrink / grow with the number playing
 
     setVisible(!m_rowMap.isEmpty());
 }

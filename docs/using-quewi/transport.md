@@ -113,6 +113,26 @@ shortest fade that's smooth.
 
 ---
 
+## The ACTIVE strip: bar or waveform
+
+While anything plays, the **ACTIVE** strip above the transport lists each
+playing track with its time, level meter and a **Stop** button. Click or drag
+along a track's bar to jump to that spot — useful for skipping back to a
+section in rehearsal.
+
+Click **Waveform** at the right of the ACTIVE header (or **View → Waveforms
+in Active Strip**) to swap each bar for the track's live waveform. The part
+already played is amber, and a white line marks the playhead. Click or drag
+anywhere on the waveform to jump there. The waveform starts at the cue's
+trim-in point and ends where the track stops.
+
+The waveforms shrink as more tracks play at once: one track gets a tall view,
+and at five or more each row is a thin strip, so the cue list keeps its room.
+A looping track, or one still loading, keeps the plain bar. quewi remembers
+your choice.
+
+---
+
 ## Selection vs the queue pointer
 
 These are not the same thing.

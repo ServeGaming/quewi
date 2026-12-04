@@ -816,6 +816,17 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
+- **Unreleased on main** (2026-12-04, no bump — Matthew decides): **waveforms in the ACTIVE
+  strip.** Matthew: an optional toggle between the playbar and a live waveform with a playhead,
+  shrinking with the number of tracks playing. `src/ui/ActiveCuesPanel.cpp`: `LiveWave` (anon
+  namespace; envelope from `AudioFile::peaks()` over [trimIn, voice end], cached per width/range/
+  decoded length; played part amber, playhead line; click/drag → `AudioEngine::seek`, same path as
+  the bar). Header button "Waveform" + View → Waveforms in Active Strip, QSettings
+  `ui/activeWaveform` (default off). Heights `waveHeightFor`: 64/48/38/30 then max(18,120/n).
+  Loops / still-decoding / no file keep the bar. Test hooks `/quewi/test/activeWaveform i`,
+  `/quewi/test/activeRows`; `tests/e2e/active_waveform.py` (5 checks, silent: -96 dB cues) passes,
+  pictures checked. 56/56 ctest, selftest 0. **Untested:** clicking the waveform to seek wasn't
+  driven by a real mouse (same engine call as the bar's), and video cues' soundtracks only by code.
 - **Unreleased on main** (2026-12-03, no bump — Matthew decides): Matthew asked for shared outputs,
   funny computer names, edit history toggled in View, a GO per cue list (Preferences, on by
   default, choose which GO buttons show), and object audio parked "in a waiting room".

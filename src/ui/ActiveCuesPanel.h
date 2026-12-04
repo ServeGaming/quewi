@@ -9,9 +9,11 @@
 
 class QVBoxLayout;
 class QTimer;
+class QToolButton;
 
 namespace quewi::audio { class AudioEngine; }
 namespace quewi::core  { class Workspace; }
+namespace quewi::cues  { class Cue; }
 
 namespace quewi::ui {
 
@@ -30,7 +32,17 @@ public:
     void setAudioEngine(audio::AudioEngine *engine);
     void setWorkspace(core::Workspace *workspace);
 
+    // Bar (the thin seek bar) or Waveform (a live waveform with a playhead
+    // you click to jump to). Remembered in QSettings "ui/activeWaveform".
+    // Waveforms shrink as more tracks play at once: see waveHeightFor().
+    void setWaveformMode(bool on);
+    bool waveformMode() const { return m_waveMode; }
+    // Height of each row's waveform with `rows` tracks playing.
+    static int waveHeightFor(int rows);
+
 signals:
+    void waveformModeChanged(bool on);
+
     // Emitted on each refresh tick. The set lists the cues whose voices
     // are currently sounding, so the cue list view can repaint state dots.
     void runningCueIdsChanged(const QSet<QUuid> &ids);
@@ -47,12 +59,17 @@ private:
 
     Row *findOrCreateRow(quint64 voiceId);
     QString cueLabelForVoice(quint64 voiceId) const;
+    cues::Cue *cueForVoice(quint64 voiceId) const;
+    void applyRowLayout();
 
     QPointer<audio::AudioEngine> m_engine;
     QPointer<core::Workspace>    m_workspace;
     QVBoxLayout *m_rows = nullptr;
     QTimer      *m_timer = nullptr;
     QHash<quint64, Row *> m_rowMap;
+    QToolButton *m_viewToggle = nullptr;
+    bool         m_waveMode = false;
+    int          m_laidOutRows = -1;
 };
 
 } // namespace quewi::ui

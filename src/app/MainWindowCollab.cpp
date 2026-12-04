@@ -17,6 +17,7 @@
 #include "core/OutputRoles.h"
 #include "cues/Cue.h"
 #include "ui/CollabDialog.h"
+#include "ui/ActiveCuesPanel.h"
 #include "ui/CollabPanel.h"
 #include "ui/CueListView.h"
 #include "ui/TransportBar.h"
@@ -732,6 +733,39 @@ void MainWindow::registerTestHooks()
                                  { QStringLiteral("entries"), arr } };
             osc::Message r;
             r.address = QStringLiteral("/quewi/test/reply/history");
+            r.args = { osc::Argument::s(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))) };
+            m_oscEngine->sendReply(to, r);
+        }, Qt::QueuedConnection);
+    });
+    // [i on] — the ACTIVE strip's Waveform toggle.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/activeWaveform"), [this](const osc::Message &m) {
+        const bool on = !m.args.empty() && std::holds_alternative<qint32>(m.args[0].value)
+                        && std::get<qint32>(m.args[0].value) != 0;
+        QMetaObject::invokeMethod(this, [this, on] {
+            if (m_activePanel) m_activePanel->setWaveformMode(on);
+        }, Qt::QueuedConnection);
+    });
+    // Replies /quewi/test/reply/activeRows s JSON: the ACTIVE strip's rows
+    // [{wave: shown?, waveH, bar: shown?}].
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/activeRows"), [this](const osc::Message &) {
+        osc::Destination to;
+        to.host = m_oscEngine->lastSenderHost();
+        to.port = m_oscEngine->lastSenderPort();
+        to.transport = osc::Destination::Udp;
+        QMetaObject::invokeMethod(this, [this, to] {
+            QJsonArray arr;
+            if (m_activePanel) {
+                for (auto *row : m_activePanel->findChildren<QWidget *>(QStringLiteral("activeCueRow"))) {
+                    auto *wave = row->findChild<QWidget *>(QStringLiteral("activeCueWave"));
+                    arr.append(QJsonObject{
+                        { QStringLiteral("wave"), wave && wave->isVisibleTo(row) },
+                        { QStringLiteral("waveH"), wave ? wave->height() : 0 } });
+                }
+            }
+            const QJsonObject o{ { QStringLiteral("waveformMode"), m_activePanel && m_activePanel->waveformMode() },
+                                 { QStringLiteral("rows"), arr } };
+            osc::Message r;
+            r.address = QStringLiteral("/quewi/test/reply/activeRows");
             r.args = { osc::Argument::s(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))) };
             m_oscEngine->sendReply(to, r);
         }, Qt::QueuedConnection);

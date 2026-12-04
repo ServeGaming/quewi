@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased
+
+### New
+
+- **Waveforms in the ACTIVE strip.** Click **Waveform** on the ACTIVE strip
+  (or **View → Waveforms in Active Strip**) to show each playing track's live
+  waveform with a playhead instead of the thin bar. Click anywhere on it to
+  jump there. The waveforms shrink as more tracks play at once.
+  [The ACTIVE strip →](../using-quewi/transport.md#the-active-strip-bar-or-waveform)
+
 ## 1.3.5 (2026-12-03)
 
 ### New
