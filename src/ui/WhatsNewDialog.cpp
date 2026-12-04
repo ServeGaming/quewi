@@ -20,12 +20,24 @@ struct Highlight { const char *title; const char *body; };
 // Curated highlights for this release. Written to read like a person wrote
 // them — specific, second-person, no filler. Update this list each release.
 //
+// 1.3.5: shared outputs, computer names, Edit History, per-list GO; Inspector width.
 // 1.3.4: collaboration; QLab import; OSC replies from the listening port.
 // 1.3.3: GO waits for a loading track; TheatreMix import; key box. 1.3.2: the vamps audit fixes. 1.3.1: vamp edits reach a playing song;
 // relink missing files. Then 1.3.0
 // (vamps and Advance; trial keys), 1.2.0, 1.1.0, 1.0.3, 1.0.2 and 1.0.1, for
 // anyone installing this by hand from an older version.
 const Highlight kHighlights[] = {
+    { "Share the outputs",
+      "In a shared show the host chooses which computer plays sound, video and "
+      "lighting cues. GO stays on the host; each cue plays on its own computer." },
+    { "Who's who",
+      "Every computer has a name and a colour in the corner. View, Edit History "
+      "lists every change with who made it." },
+    { "A GO for each cue list",
+      "With two or more lists, each gets its own GO button, and each list keeps "
+      "its place. Preferences, GO buttons chooses which buttons show." },
+    { "The Inspector stays put",
+      "It keeps the width you give it instead of shrinking when you pick a cue." },
     { "Work on the show together",
       "During tech, one computer hosts the show (Tools, Host this show) and others "
       "join it with a 6-digit code. Every edit appears on everyone's screen straight "
