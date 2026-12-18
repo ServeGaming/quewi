@@ -928,6 +928,7 @@ void MainWindow::buildMenus()
                          this, &MainWindow::showOscMonitor);
     setupCollab(toolsMenu);
     setupShowRecorder(toolsMenu);
+    setupRecordings(file, toolsMenu);      // Open Recording… (MainWindowRecordings.cpp)
     {
         auto *actMenu = toolsMenu->addAction(tr("&Command menu…"), this, &MainWindow::showCommandPalette);
         m_shortcuts->registerAction(QStringLiteral("commandmenu.open"), tr("Command menu (search)"),
@@ -4303,6 +4304,12 @@ void MainWindow::dropEvent(QDropEvent *event)
             event->acceptProposedAction();
             if (!maybeSaveChanges()) return;
             loadShowFromPath(path);
+            return;
+        }
+        // A recorded take opens in its own window; the show stays as it is.
+        if (path.endsWith(QStringLiteral(".quewirec"), Qt::CaseInsensitive)) {
+            event->acceptProposedAction();
+            openRecording(path);
             return;
         }
     }

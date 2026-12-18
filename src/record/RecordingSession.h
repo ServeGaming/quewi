@@ -70,66 +70,68 @@ struct ExportRequest {
 class RecordingSession : public QObject {
     Q_OBJECT
 public:
+    // Every call is virtual so a test can stand in for the engine (the Recording
+    // window's tests use a made-up take: tests/FakeRecordingSession.*).
     explicit RecordingSession(QObject *parent = nullptr);
     ~RecordingSession() override;
 
     // Open a take: the .quewirec, or the .wav next to one. A .wav with no sidecar
     // (or another app's poly WAV) opens too: stems named from iXML, else "Ch n".
-    bool open(const QString &path, QString *error = nullptr);
-    void close();
-    bool isOpen() const;
-    QString wavPath() const;
-    QString sidecarPath() const;           // may not exist yet for a bare .wav
-    const TakeMeta &meta() const;          // markers, timecode, info, dropouts…
-    int sampleRate() const;
-    qint64 frames() const;
-    double seconds() const;
-    QString timecodeAt(qint64 sample) const;   // "hh:mm:ss:ff" in the take's rate
+    virtual bool open(const QString &path, QString *error = nullptr);
+    virtual void close();
+    virtual bool isOpen() const;
+    virtual QString wavPath() const;
+    virtual QString sidecarPath() const;           // may not exist yet for a bare .wav
+    virtual const TakeMeta &meta() const;          // markers, timecode, info, dropouts…
+    virtual int sampleRate() const;
+    virtual qint64 frames() const;
+    virtual double seconds() const;
+    virtual QString timecodeAt(qint64 sample) const;   // "hh:mm:ss:ff" in the take's rate
 
     // ── Stems ───────────────────────────────────────────────────────────
-    int stemCount() const;
-    const StemMix &stem(int i) const;
-    void setStem(int i, const StemMix &s);     // undoable via undoStack()
+    virtual int stemCount() const;
+    virtual const StemMix &stem(int i) const;
+    virtual void setStem(int i, const StemMix &s);     // undoable via undoStack()
     // Waveform: min/max pairs for [from, to) samples into `buckets` buckets.
     // Cheap (peak cache); returns false while the cache is still building.
-    bool peaks(int stem, qint64 from, qint64 to, int buckets, QVector<float> *minMax) const;
-    double peakCacheProgress() const;          // 0..1; 1 = ready
+    virtual bool peaks(int stem, qint64 from, qint64 to, int buckets, QVector<float> *minMax) const;
+    virtual double peakCacheProgress() const;          // 0..1; 1 = ready
 
     // ── Mix, saved in the .quewirec ("mix"): ─────────────────────────────
-    bool isDirty() const;
-    bool save(QString *error = nullptr);       // writes only the sidecar; never the WAV
-    QUndoStack *undoStack() const;
+    virtual bool isDirty() const;
+    virtual bool save(QString *error = nullptr);       // writes only the sidecar; never the WAV
+    virtual QUndoStack *undoStack() const;
 
     // ── Playback (streams from disk through quewi's audio output) ───────
-    void play(qint64 fromSample);
-    void stop();
-    bool isPlaying() const;
-    qint64 playhead() const;
-    void setLoop(qint64 from, qint64 to);      // to < 0 = no loop
-    void setOutputDevice(const QByteArray &deviceId);   // empty = quewi's main output
+    virtual void play(qint64 fromSample);
+    virtual void stop();
+    virtual bool isPlaying() const;
+    virtual qint64 playhead() const;
+    virtual void setLoop(qint64 from, qint64 to);      // to < 0 = no loop
+    virtual void setOutputDevice(const QByteArray &deviceId);   // empty = quewi's main output
     // Live level per stem while playing (0..1 peak since last call).
-    QVector<float> takeLevels();
+    virtual QVector<float> takeLevels();
 
     // ── The audio editor ────────────────────────────────────────────────
     // An AudioEditorModel for one stem over [from, to) (whole take if to < 0), with
     // the stem's existing edits applied. The stem's audio is extracted to a cached
     // mono file first (async: `ready` is called on the GUI thread; `progress` 0..1).
     // When the editor closes, commitStemEdits() stores its JSON into the stem.
-    void openStemInEditor(int stem, qint64 from, qint64 to,
+    virtual void openStemInEditor(int stem, qint64 from, qint64 to,
                           std::function<void(std::shared_ptr<audio::AudioEditorModel>)> ready,
                           std::function<void(double)> progress = {});
-    void commitStemEdits(int stem, const audio::AudioEditorModel &model);
-    void clearStemEdits(int stem);
+    virtual void commitStemEdits(int stem, const audio::AudioEditorModel &model);
+    virtual void clearStemEdits(int stem);
 
     // ── Export (on a worker thread) ─────────────────────────────────────
-    QString whyNotExport(const ExportRequest &r) const;   // empty = OK
-    void startExport(const ExportRequest &r);
-    void cancelExport();
-    bool isExporting() const;
+    virtual QString whyNotExport(const ExportRequest &r) const;   // empty = OK
+    virtual void startExport(const ExportRequest &r);
+    virtual void cancelExport();
+    virtual bool isExporting() const;
 
     // A selection, mixed, as a new audio file for an audio cue (e.g. "make a cue from
     // the band's version of this song"). Same as a Mixdown export of the range.
-    void startMakeCueFile(qint64 from, qint64 to, const QString &path);
+    virtual void startMakeCueFile(qint64 from, qint64 to, const QString &path);
 
 signals:
     void stemsChanged();                       // a stem's settings / edits changed

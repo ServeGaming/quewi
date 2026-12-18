@@ -221,30 +221,17 @@ target_sources(test_recorder_window PRIVATE
 )
 
 # The Recording window (ui::RecordingWindow, Show Recorder phase 2): a lane per
-# stem, markers, selection, export, the hand-off to the audio editor. Same
-# GoEngine trick.
-#
-# Until the real engine (src/record/RecordingSession.cpp) is in quewi_record,
-# this test brings its own made-up one: src/record/RecordingSessionStub.cpp,
-# compiled here and nowhere else. Once the real one exists the stub is left
-# out, and the test needs a real take to open (see openTake() in the test).
+# stem, markers, selection, export, the hand-off to the audio editor. Against a
+# made-up take (tests/FakeRecordingSession.*); the engine has its own suite.
+# Same GoEngine trick.
 quewi_add_test(recording_window Qt6::Test Qt6::Widgets quewi_ui quewi_record)
 target_sources(test_recording_window PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/FakeRecordingSession.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/FakeRecordingSession.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/app/GoEngine.cpp
     # The app's theme (QSS + fonts), for QUEWI_RENDER_DIR renders.
     ${CMAKE_SOURCE_DIR}/resources/resources.qrc
 )
-if(NOT EXISTS "${CMAKE_SOURCE_DIR}/src/record/RecordingSession.cpp")
-    target_sources(test_recording_window PRIVATE
-        ${CMAKE_SOURCE_DIR}/src/record/RecordingSessionStub.cpp
-        # Not in quewi_ui yet (src/ui/CMakeLists.txt adds them with the engine).
-        ${CMAKE_SOURCE_DIR}/src/ui/RecordingWidgets.h
-        ${CMAKE_SOURCE_DIR}/src/ui/RecordingWidgets.cpp
-        ${CMAKE_SOURCE_DIR}/src/ui/RecordingWindow.h
-        ${CMAKE_SOURCE_DIR}/src/ui/RecordingWindow.cpp
-    )
-    target_compile_definitions(test_recording_window PRIVATE QUEWI_RECORDING_STUB=1)
-endif()
 
 # On Windows, Qt's DLLs need to be reachable via PATH at test runtime.
 if(WIN32)

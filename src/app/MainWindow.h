@@ -38,13 +38,13 @@ class QUrl;
 
 namespace quewi::core { class Workspace; class CueList; class CueListModel; }
 namespace quewi::cues { class Cue; }
-namespace quewi::ui   { class RecorderWindow; class DeskTakeRecorder; class AudioEditorWindow; class VideoEditorWindow; class ActiveCuesPanel; class CartView; class MixView; class CueListView; class Inspector; class ShortcutManager; class TransportBar; class OscMonitor; class ScriptWindow; class ShowModeView; class LightingPanel; class MatrixView; }
+namespace quewi::ui   { class RecorderWindow; class RecordingWindow; class DeskTakeRecorder; class AudioEditorWindow; class VideoEditorWindow; class ActiveCuesPanel; class CartView; class MixView; class CueListView; class Inspector; class ShortcutManager; class TransportBar; class OscMonitor; class ScriptWindow; class ShowModeView; class LightingPanel; class MatrixView; }
 namespace quewi::osc  { class OscEngine; class EosFeedback; class EosCueLists; }
 namespace quewi::audio { class AudioEngine; class AudioCue; }
 namespace quewi::lighting { class LightingEngine; }
 namespace quewi::video { class VideoEngine; class VideoCue; }
 namespace quewi::midi  { class MidiEngine; class MidiInputEngine; }
-namespace quewi::record { class ShowRecorder; }
+namespace quewi::record { class ShowRecorder; class RecordingSession; }
 namespace quewi::collab { class CollabHost; class CollabGuest; class CollabDiscovery; }
 namespace quewi::ui   { class CollabDialog; class CollabPanel; class HistoryPanel; class NameChip; }
 namespace quewi::collab { class WorkspaceMirror; }
@@ -155,6 +155,9 @@ private slots:
 
 public:
     bool loadShowFromPath(const QString &path);
+    // Open a recorded take (.quewirec or its .wav) in a Recording window
+    // (MainWindowRecordings.cpp). Already open: brings that window forward.
+    ui::RecordingWindow *openRecording(const QString &path);
     // --screenshot-tour <dir>: a demo show, a picture of each main screen,
     // and fit.txt (text that doesn't fit), then quit. For looking at the
     // macOS / Linux builds from CI. See MainWindowTour.cpp.
@@ -302,12 +305,16 @@ private:
     // Show Recorder (MainWindowShowRecord.cpp): Tools → Record Show…, the REC
     // chip, a marker at every GO / Panic / Fade All, /quewi/record/* OSC.
     void setupShowRecorder(QMenu *toolsMenu);
+    void setupRecordings(QMenu *fileMenu, QMenu *toolsMenu);
+    void registerRecordingTestHooks();
+    void makeCueFromRecording(record::RecordingSession *s, qint64 from, qint64 to, const QString &path);
     void showRecorderWindow();
     void recordMarkerForCue(cues::Cue *cue);
     void refreshRecChip();
     bool confirmStopRecordingOnClose();
     std::unique_ptr<record::ShowRecorder> m_showRecorder;
     QPointer<ui::RecorderWindow> m_recorderWindow;
+    QList<QPointer<ui::RecordingWindow>> m_recordingWindows;
     QToolButton *m_recChip = nullptr;
     QTimer      *m_recChipTimer = nullptr;
     // Collaboration (MainWindowCollab.cpp).

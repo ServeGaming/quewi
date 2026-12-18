@@ -1,10 +1,7 @@
-// ─────────────────────────────────────────────────────────────────────────
-// STUB — NOT THE ENGINE. DO NOT MERGE INTO quewi_record.
-//
-// A made-up record::RecordingSession so the Recording window (src/ui/
-// RecordingWindow.*) can be built, tested and rendered while the real engine
-// (src/record/RecordingSession.cpp) is being written. It is compiled ONLY into
-// tests/test_recording_window (see tests/CMakeLists.txt) and never into the app.
+// A made-up record::RecordingSession for the Recording window's tests (was the
+// stand-in used while the engine was written). Overrides every call, so no audio
+// or files are touched. What it fakes, and the "stub.*" dynamic properties a test
+// can set / read, are listed at the top of FakeRecordingSession.cpp.
 //
 // What it fakes:
 //   • open("stub:<stems>[:<minutes>]") — a take with that many stems, synthetic
@@ -27,13 +24,8 @@
 //   read "stub.editor.count / stem / from / to"
 //   read "stub.cue.count / from / to / path"
 //   read "stub.loop.from / to", "stub.play.from", "stub.save.count"
-// ─────────────────────────────────────────────────────────────────────────
 
-// Before the contract header: it says `class QUndoStack *undoStack()` inside the
-// namespace, which would otherwise declare a new quewi::record::QUndoStack.
-#include <QUndoStack>
-
-#include "record/RecordingSession.h"
+#include "FakeRecordingSession.h"
 
 #include "audio/AudioEditorModel.h"
 
@@ -49,7 +41,9 @@
 #include <cmath>
 #include <numbers>
 
-namespace quewi::record {
+namespace quewi::record::testing {
+
+using namespace quewi::record;
 
 namespace {
 
@@ -159,18 +153,18 @@ private:
 
 } // namespace
 
-struct RecordingSession::Impl {
+struct FakeRecordingSession::FakeImpl {
     StubState s;
 };
 
-RecordingSession::RecordingSession(QObject *parent)
-    : QObject(parent), d(std::make_unique<Impl>())
+FakeRecordingSession::FakeRecordingSession(QObject *parent)
+    : RecordingSession(parent), f(std::make_unique<FakeImpl>())
 {
-    d->s.undo = new QUndoStack(this);
-    d->s.playTimer = new QTimer(this);
-    d->s.playTimer->setInterval(33);
-    connect(d->s.playTimer, &QTimer::timeout, this, [this] {
-        StubState &s = d->s;
+    f->s.undo = new QUndoStack(this);
+    f->s.playTimer = new QTimer(this);
+    f->s.playTimer->setInterval(33);
+    connect(f->s.playTimer, &QTimer::timeout, this, [this] {
+        StubState &s = f->s;
         qint64 at = s.playFrom + qint64(double(s.clock.elapsed()) / 1000.0 * s.meta.sampleRate);
         if (s.loopTo > s.loopFrom && at >= s.loopTo) {
             s.playFrom = s.loopFrom;
@@ -186,10 +180,10 @@ RecordingSession::RecordingSession(QObject *parent)
         s.playhead = at;
         emit playheadMoved(at);
     });
-    d->s.exportTimer = new QTimer(this);
-    d->s.exportTimer->setInterval(15);
-    connect(d->s.exportTimer, &QTimer::timeout, this, [this] {
-        StubState &s = d->s;
+    f->s.exportTimer = new QTimer(this);
+    f->s.exportTimer->setInterval(15);
+    connect(f->s.exportTimer, &QTimer::timeout, this, [this] {
+        StubState &s = f->s;
         if (property("stub.exportHold").toBool()) {
             emit exportProgress(0.3, s.stems.isEmpty() ? QString() : s.stems.first().name);
             return;
@@ -222,12 +216,12 @@ RecordingSession::RecordingSession(QObject *parent)
     });
 }
 
-RecordingSession::~RecordingSession() = default;
+FakeRecordingSession::~FakeRecordingSession() = default;
 
-bool RecordingSession::open(const QString &path, QString *error)
+bool FakeRecordingSession::open(const QString &path, QString *error)
 {
     close();
-    StubState &s = d->s;
+    StubState &s = f->s;
     int stems = 6;
     int minutes = 151;
     if (path.startsWith(QLatin1String("stub:"))) {
@@ -321,9 +315,9 @@ bool RecordingSession::open(const QString &path, QString *error)
     return true;
 }
 
-void RecordingSession::close()
+void FakeRecordingSession::close()
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     if (s.playing) stop();
     s.exportTimer->stop();
     s.exporting = false;
@@ -334,40 +328,40 @@ void RecordingSession::close()
     s.undo->clear();
 }
 
-bool RecordingSession::isOpen() const { return d->s.open; }
-QString RecordingSession::wavPath() const { return d->s.meta.wavPath; }
-QString RecordingSession::sidecarPath() const
+bool FakeRecordingSession::isOpen() const { return f->s.open; }
+QString FakeRecordingSession::wavPath() const { return f->s.meta.wavPath; }
+QString FakeRecordingSession::sidecarPath() const
 {
-    return d->s.open ? meta::sidecarPath(d->s.meta.wavPath, QStringLiteral("quewirec")) : QString();
+    return f->s.open ? meta::sidecarPath(f->s.meta.wavPath, QStringLiteral("quewirec")) : QString();
 }
-const TakeMeta &RecordingSession::meta() const { return d->s.meta; }
-int RecordingSession::sampleRate() const { return d->s.meta.sampleRate; }
-qint64 RecordingSession::frames() const { return d->s.meta.frames; }
-double RecordingSession::seconds() const { return d->s.meta.seconds(); }
-QString RecordingSession::timecodeAt(qint64 sample) const { return meta::timecodeAt(d->s.meta, sample); }
+const TakeMeta &FakeRecordingSession::meta() const { return f->s.meta; }
+int FakeRecordingSession::sampleRate() const { return f->s.meta.sampleRate; }
+qint64 FakeRecordingSession::frames() const { return f->s.meta.frames; }
+double FakeRecordingSession::seconds() const { return f->s.meta.seconds(); }
+QString FakeRecordingSession::timecodeAt(qint64 sample) const { return meta::timecodeAt(f->s.meta, sample); }
 
-int RecordingSession::stemCount() const { return int(d->s.stems.size()); }
-const StemMix &RecordingSession::stem(int i) const
+int FakeRecordingSession::stemCount() const { return int(f->s.stems.size()); }
+const StemMix &FakeRecordingSession::stem(int i) const
 {
-    return i >= 0 && i < d->s.stems.size() ? d->s.stems[i] : nullStem();
+    return i >= 0 && i < f->s.stems.size() ? f->s.stems[i] : nullStem();
 }
 
-void RecordingSession::setStem(int i, const StemMix &st)
+void FakeRecordingSession::setStem(int i, const StemMix &st)
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     if (i < 0 || i >= s.stems.size()) return;
     const StemMix before = s.stems[i];
     s.undo->push(new StemCommand(this, &s, i, before, st, [this] {
-        const bool was = d->s.dirty;
-        d->s.dirty = true;
+        const bool was = f->s.dirty;
+        f->s.dirty = true;
         emit stemsChanged();
         if (!was) emit dirtyChanged(true);
     }));
 }
 
-bool RecordingSession::peaks(int stem, qint64 from, qint64 to, int buckets, QVector<float> *minMax) const
+bool FakeRecordingSession::peaks(int stem, qint64 from, qint64 to, int buckets, QVector<float> *minMax) const
 {
-    const StubState &s = d->s;
+    const StubState &s = f->s;
     if (!minMax || !s.open || stem < 0 || stem >= s.stems.size() || buckets <= 0) return false;
     if (peakCacheProgress() < 1.0) return false;
     minMax->resize(buckets * 2);
@@ -396,30 +390,30 @@ bool RecordingSession::peaks(int stem, qint64 from, qint64 to, int buckets, QVec
     return true;
 }
 
-double RecordingSession::peakCacheProgress() const
+double FakeRecordingSession::peakCacheProgress() const
 {
     const QVariant v = property("stub.peakProgress");
     return v.isValid() ? std::clamp(v.toDouble(), 0.0, 1.0) : 1.0;
 }
 
-bool RecordingSession::isDirty() const { return d->s.dirty; }
+bool FakeRecordingSession::isDirty() const { return f->s.dirty; }
 
-bool RecordingSession::save(QString *error)
+bool FakeRecordingSession::save(QString *error)
 {
     Q_UNUSED(error);
     setProperty("stub.save.count", property("stub.save.count").toInt() + 1);
-    if (d->s.dirty) {
-        d->s.dirty = false;
+    if (f->s.dirty) {
+        f->s.dirty = false;
         emit dirtyChanged(false);
     }
     return true;
 }
 
-QUndoStack *RecordingSession::undoStack() const { return d->s.undo; }
+QUndoStack *FakeRecordingSession::undoStack() const { return f->s.undo; }
 
-void RecordingSession::play(qint64 fromSample)
+void FakeRecordingSession::play(qint64 fromSample)
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     if (!s.open) return;
     s.playFrom = std::clamp<qint64>(fromSample, 0, std::max<qint64>(0, s.meta.frames - 1));
     s.playhead = s.playFrom;
@@ -432,34 +426,34 @@ void RecordingSession::play(qint64 fromSample)
     if (!was) emit playingChanged(true);
 }
 
-void RecordingSession::stop()
+void FakeRecordingSession::stop()
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     if (!s.playing) return;
     s.playing = false;
     s.playTimer->stop();
     emit playingChanged(false);
 }
 
-bool RecordingSession::isPlaying() const { return d->s.playing; }
-qint64 RecordingSession::playhead() const { return d->s.playhead; }
+bool FakeRecordingSession::isPlaying() const { return f->s.playing; }
+qint64 FakeRecordingSession::playhead() const { return f->s.playhead; }
 
-void RecordingSession::setLoop(qint64 from, qint64 to)
+void FakeRecordingSession::setLoop(qint64 from, qint64 to)
 {
-    d->s.loopFrom = from;
-    d->s.loopTo = to;
+    f->s.loopFrom = from;
+    f->s.loopTo = to;
     setProperty("stub.loop.from", from);
     setProperty("stub.loop.to", to);
 }
 
-void RecordingSession::setOutputDevice(const QByteArray &deviceId)
+void FakeRecordingSession::setOutputDevice(const QByteArray &deviceId)
 {
     setProperty("stub.outputDevice", deviceId);
 }
 
-QVector<float> RecordingSession::takeLevels()
+QVector<float> FakeRecordingSession::takeLevels()
 {
-    const StubState &s = d->s;
+    const StubState &s = f->s;
     QVector<float> out(s.stems.size(), 0.f);
     if (!s.playing) return out;
     bool anySolo = false;
@@ -473,7 +467,7 @@ QVector<float> RecordingSession::takeLevels()
     return out;
 }
 
-void RecordingSession::openStemInEditor(int stem, qint64 from, qint64 to,
+void FakeRecordingSession::openStemInEditor(int stem, qint64 from, qint64 to,
                                         std::function<void(std::shared_ptr<audio::AudioEditorModel>)> ready,
                                         std::function<void(double)> progress)
 {
@@ -501,9 +495,9 @@ void RecordingSession::openStemInEditor(int stem, qint64 from, qint64 to,
     timer->start();
 }
 
-void RecordingSession::commitStemEdits(int stem, const audio::AudioEditorModel &model)
+void FakeRecordingSession::commitStemEdits(int stem, const audio::AudioEditorModel &model)
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     if (stem < 0 || stem >= s.stems.size()) return;
     StemMix st = s.stems[stem];
     st.edits = model.toJson();
@@ -511,20 +505,20 @@ void RecordingSession::commitStemEdits(int stem, const audio::AudioEditorModel &
     setStem(stem, st);
 }
 
-void RecordingSession::clearStemEdits(int stem)
+void FakeRecordingSession::clearStemEdits(int stem)
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     if (stem < 0 || stem >= s.stems.size()) return;
     StemMix st = s.stems[stem];
     st.edits = QJsonObject();
     setStem(stem, st);
 }
 
-QString RecordingSession::whyNotExport(const ExportRequest &r) const
+QString FakeRecordingSession::whyNotExport(const ExportRequest &r) const
 {
     const QString forced = property("stub.whyNot").toString();
     if (!forced.isEmpty()) return forced;
-    if (!d->s.open) return QStringLiteral("No recording is open.");
+    if (!f->s.open) return QStringLiteral("No recording is open.");
     if (r.kind == ExportRequest::Kind::Stems && r.folder.trimmed().isEmpty())
         return QStringLiteral("Choose a folder for the stem files.");
     if (r.kind != ExportRequest::Kind::Stems && r.path.trimmed().isEmpty())
@@ -533,9 +527,9 @@ QString RecordingSession::whyNotExport(const ExportRequest &r) const
     return {};
 }
 
-void RecordingSession::startExport(const ExportRequest &r)
+void FakeRecordingSession::startExport(const ExportRequest &r)
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     QVariantList stems;
     for (int i : r.stems) stems << i;
     setProperty("stub.export.count", property("stub.export.count").toInt() + 1);
@@ -554,18 +548,18 @@ void RecordingSession::startExport(const ExportRequest &r)
     s.exportTimer->start();
 }
 
-void RecordingSession::cancelExport()
+void FakeRecordingSession::cancelExport()
 {
-    StubState &s = d->s;
+    StubState &s = f->s;
     if (!s.exporting) return;
     s.exportTimer->stop();
     s.exporting = false;
     emit exportFinished(false, QStringLiteral("The export was stopped. Nothing was kept."), {});
 }
 
-bool RecordingSession::isExporting() const { return d->s.exporting; }
+bool FakeRecordingSession::isExporting() const { return f->s.exporting; }
 
-void RecordingSession::startMakeCueFile(qint64 from, qint64 to, const QString &path)
+void FakeRecordingSession::startMakeCueFile(qint64 from, qint64 to, const QString &path)
 {
     setProperty("stub.cue.count", property("stub.cue.count").toInt() + 1);
     setProperty("stub.cue.from", from);
@@ -576,14 +570,10 @@ void RecordingSession::startMakeCueFile(qint64 from, qint64 to, const QString &p
     r.fromSample = from;
     r.toSample = to;
     r.path = path;
-    d->s.exportRequest = r;
-    d->s.exportStep = 0;
-    d->s.exporting = true;
-    d->s.exportTimer->start();
+    f->s.exportRequest = r;
+    f->s.exportStep = 0;
+    f->s.exporting = true;
+    f->s.exportTimer->start();
 }
 
-} // namespace quewi::record
-
-// The contract header isn't in any library's source list yet, so its meta-object
-// code is generated here, with the stub.
-#include "moc_RecordingSession.cpp"
+} // namespace quewi::record::testing

@@ -5,9 +5,8 @@
 // tells the session when a stem is muted / soloed / levelled, jumping to
 // markers, the selection reaching the export request and the audio editor,
 // what it shows when it can't export — against a MADE-UP engine
-// (src/record/RecordingSessionStub.cpp: synthetic stems, markers and playback,
-// no audio and no files). openTake() is the one place that depends on it: with
-// the real engine in place, give it a real take to open instead.
+// (tests/FakeRecordingSession.*: synthetic stems, markers and playback, no audio
+// and no files). The real engine has its own tests (test_recording_session).
 //
 // Nothing here touches the real QSettings (setRemembersState(false), or an ini
 // in a temporary folder).
@@ -20,7 +19,7 @@
 #include "ui/RecordingWindow.h"         // first (QUndoStack before the session header)
 
 #include "audio/AudioEditorModel.h"
-#include "record/RecordingSession.h"
+#include "FakeRecordingSession.h"
 #include "ui/RecordingWidgets.h"
 #include "ui/Theme.h"
 
@@ -46,7 +45,8 @@
 
 using namespace quewi;
 using record::ExportRequest;
-using record::RecordingSession;
+// Every session in these tests is the made-up one.
+using RecordingSession = record::testing::FakeRecordingSession;
 using ui::RecordingWindow;
 using ui::StemLane;
 
@@ -58,8 +58,7 @@ T *child(QWidget *w, const char *name)
     return w->findChild<T *>(QLatin1String(name));
 }
 
-// A made-up take with this many stems. False = this build has the real engine,
-// which can't make one up.
+// A made-up take with this many stems.
 bool openTake(RecordingSession &session, int stems, int minutes = 151)
 {
     return session.open(QStringLiteral("stub:%1:%2").arg(stems).arg(minutes));
@@ -68,7 +67,7 @@ bool openTake(RecordingSession &session, int stems, int minutes = 151)
 #define OPEN_TAKE(session, ...) \
     do { \
         if (!openTake(session, __VA_ARGS__)) \
-            QSKIP("needs the made-up engine (src/record/RecordingSessionStub.cpp)"); \
+            QFAIL("the made-up take didn't open"); \
     } while (false)
 
 // Press, move, release — sent straight to the widget, so it doesn't depend on
@@ -748,10 +747,6 @@ private slots:
     {
         const QString out = qEnvironmentVariable("QUEWI_RENDER_DIR");
         if (out.isEmpty()) QSKIP("QUEWI_RENDER_DIR not set");
-        {
-            RecordingSession probe;
-            OPEN_TAKE(probe, 6);
-        }
         QDir().mkpath(out);
         Q_INIT_RESOURCE(resources);
         qApp->setStyleSheet(ui::Theme::load(QStringLiteral("quewi-dark")));
