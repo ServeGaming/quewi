@@ -408,7 +408,11 @@ int main(int argc, char *argv[])
         // opened over it (the operator just chose to recover).
     } else if (!positional.isEmpty()) {
         QTimer::singleShot(0, &w, [&w, positional]{
-            w.loadShowFromPath(positional.first());
+            // A recording (.quewirec) opens in its own window, not as the show.
+            if (positional.first().endsWith(QStringLiteral(".quewirec"), Qt::CaseInsensitive))
+                w.openRecording(positional.first());
+            else
+                w.loadShowFromPath(positional.first());
         });
     } else if (!welcomeChosenPath.isEmpty()) {
         QTimer::singleShot(0, &w, [&w, welcomeChosenPath]{

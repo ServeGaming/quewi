@@ -49,6 +49,8 @@ public:
     }
 
     std::optional<quint16> xremotePort;
+    bool answerNames = true;
+    QHash<int, QString> names;   // 1-based channel → name
 
 private slots:
     void onReadyRead()
@@ -68,6 +70,15 @@ private slots:
 
             if (m->address == QLatin1String("/xremote"))
                 xremotePort = fromPort;
+
+            // A get of a channel's name: the real desk answers on the same
+            // address with one ,s argument (empty for an unnamed strip).
+            if (answerNames && m->args.empty() && m->address.startsWith(QLatin1String("/ch/"))
+                && m->address.endsWith(QLatin1String("/config/name"))) {
+                const int ch = m->address.mid(4, 2).toInt();
+                const Message reply{m->address, {Argument::s(names.value(ch))}};
+                sock.writeDatagram(Codec::encode(reply), from, fromPort);
+            }
 
             if (m->address == QLatin1String("/info")) {
                 const Message reply{QStringLiteral("/info"),
@@ -285,6 +296,70 @@ private slots:
         QCOMPARE(link->dcaAssignment(4), DcaSet{});   // cache dropped
         // Groups isn't safed in this test, so the message must say so.
         QVERIFY(spy[0][0].toString().contains(QStringLiteral("Scene Safe")));
+    }
+
+    // ── Channel names ────────────────────────────────────────────────
+
+    void readsChannelNames()
+    {
+        desk->names = {{1, QStringLiteral("Lead Vox")}, {12, QStringLiteral("Jäger")},
+                       {32, QStringLiteral("LTC")}};
+        connectAndSettle();
+        QVERIFY(link->capabilities().channelNames);
+
+        QHash<int, QString> got;
+        connect(link.get(), &ConsoleLink::channelNameReceived, this,
+                [&](int ch, const QString &n) { got.insert(ch, n); });
+        QSignalSpy done(link.get(), &ConsoleLink::channelNamesFinished);
+        QSignalSpy surfaceDca(link.get(), &ConsoleLink::surfaceDcaAssignmentChanged);
+
+        link->requestChannelNames(1, 40);                 // clamped to 32
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+        QCOMPARE(got.size(), 32);
+        QCOMPARE(got.value(1), QStringLiteral("Lead Vox"));
+        QCOMPARE(got.value(2), QString());
+        QCOMPARE(got.value(12), QStringLiteral("Jäger"));
+        QCOMPARE(got.value(32), QStringLiteral("LTC"));
+        QCOMPARE(surfaceDca.size(), 0);
+
+        // Zero-padded, a get (no args), from the /xremote socket.
+        const auto q = desk->matching(QStringLiteral("/ch/07/config/name"));
+        QVERIFY(!q.isEmpty());
+        QVERIFY(q.first().msg.args.empty());
+        QCOMPARE(q.first().fromPort, *desk->xremotePort);
+        QVERIFY(desk->matching(QStringLiteral("/ch/33/config/name")).isEmpty());
+    }
+
+    void channelNamesArePaced()
+    {
+        desk->answerNames = false;
+        connectAndSettle();
+        const auto count = [&] {
+            int n = 0;
+            for (const auto &r : desk->received)
+                if (r.msg.address.endsWith(QLatin1String("/config/name"))
+                    && r.msg.address.startsWith(QLatin1String("/ch/"))) ++n;
+            return n;
+        };
+        link->requestChannelNames(1, 32);
+        QTRY_COMPARE_WITH_TIMEOUT(count(), ConsoleLink::kNameQueriesInFlight, 3000);
+        QTest::qWait(100);
+        QCOMPARE(count(), ConsoleLink::kNameQueriesInFlight);
+        desk->pushToLastXremote({x32::chAddr(1, QLatin1String("config/name")), {Argument::s(QStringLiteral("A"))}});
+        QTRY_COMPARE_WITH_TIMEOUT(count(), ConsoleLink::kNameQueriesInFlight + 1, 3000);
+    }
+
+    void surfaceRenameIsReported()
+    {
+        connectAndSettle();
+        QSignalSpy names(link.get(), &ConsoleLink::channelNameReceived);
+        QSignalSpy surfaceDca(link.get(), &ConsoleLink::surfaceDcaAssignmentChanged);
+        desk->pushToLastXremote({x32::chAddr(9, QLatin1String("config/name")),
+                                 {Argument::s(QStringLiteral("Witch"))}});
+        QTRY_COMPARE_WITH_TIMEOUT(names.size(), 1, 3000);
+        QCOMPARE(names[0][0].toInt(), 9);
+        QCOMPARE(names[0][1].toString(), QStringLiteral("Witch"));
+        QCOMPARE(surfaceDca.size(), 0);
     }
 
     void malformedDatagramIsIgnoredNotFatal()

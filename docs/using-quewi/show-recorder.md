@@ -53,6 +53,23 @@ Behringer X32 / Wing, Midas M32 / HD96, or any multichannel interface.
 5. **Details:** show, venue, performance, engineer, console, notes. These go
    into the file's metadata.
 
+### Names from the desk
+
+If a Yamaha DM7 or an X32/M32 is connected in **quewi Mix**, the recorder
+reads its channel names when the window opens, or when the console connects.
+This only fills channels that have no name yet, or still read "Ch 7". Names
+you typed are kept.
+
+- **Names from desk** reads the names again and replaces the typed ones.
+- **Input 1 is desk channel** is for when the console's USB or Dante outputs
+  don't start at its channel 1. Example: if desk channels 17–48 arrive on
+  inputs 1–32, set it to 17.
+- If someone renames a channel on the desk, a name that came from the desk
+  changes to match.
+
+The button is greyed out when no console is connected. The DM7 keeps short
+channel names, so long names may be cut off on the desk itself.
+
 Press **Record** (it turns red). **● REC** and the running time show in
 quewi's status bar while it records. The window can be closed: only **Stop**
 ends the recording.
@@ -85,6 +102,13 @@ Recordings are **not** saved inside your `.quewi` show file. A two-hour, 32-chan
 take is around 35 GB.
 
 ## If something goes wrong
+
+- **No meters move ("No signal on any channel"):** if every channel stays
+  silent for a few seconds, the window says so. Check that the console is
+  sending to its USB or Dante outputs (its output patch). On a Mac, check that
+  quewi is allowed under **System Settings > Privacy & Security >
+  Microphone**. The warning goes away as soon as any channel has signal. A few
+  silent channels is normal and doesn't trigger it.
 
 - **quewi quits, the computer sleeps, or a cable is pulled:** the file is kept
   playable while it records (its header is updated every couple of seconds).

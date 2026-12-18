@@ -16,10 +16,12 @@
 #include "core/Workspace.h"
 #include "cues/Cue.h"
 #include "midi/MidiInputEngine.h"
+#include "mix/ConsoleLink.h"
 #include "mix/MixShow.h"
 #include "osc/OscEngine.h"
 #include "record/CaptureSource.h"
 #include "record/ShowRecorder.h"
+#include "ui/MixView.h"
 #include "ui/RecorderWindow.h"
 
 #include <QAction>
@@ -224,10 +226,48 @@ void MainWindow::showRecorderWindow()
             if (!names.isEmpty()) m_recorderWindow->setChannelNames(names);
         }
         if (m_midiInput) m_recorderWindow->setMidiPorts(m_midiInput->inputPortNames());
+
+        // Names from the desk: quewi Mix's console, when one is connected.
+        // The window asks (on connect, or its button); we pass the question
+        // to the link and the answers back. It follows connect/disconnect.
+        connect(m_recorderWindow, &ui::RecorderWindow::namesFromDeskRequested, this,
+                [this](int first, int count) {
+                    auto *link = m_mixView ? m_mixView->activeLink() : nullptr;
+                    if (link && link->state() == mix::ConsoleLink::State::Connected)
+                        link->requestChannelNames(first, first + count - 1);
+                });
+        if (m_mixView)
+            connect(m_mixView, &ui::MixView::mixStateChanged, m_recorderWindow,
+                    [this] { syncRecorderDesk(); });
+        m_recorderDeskLink = nullptr;
+        syncRecorderDesk();
     }
     m_recorderWindow->show();
     m_recorderWindow->raise();
     m_recorderWindow->activateWindow();
+}
+
+void MainWindow::syncRecorderDesk()
+{
+    if (!m_recorderWindow) return;
+    mix::ConsoleLink *link = m_mixView ? m_mixView->activeLink() : nullptr;
+    const bool up = link && link->state() == mix::ConsoleLink::State::Connected
+                 && link->capabilities().channelNames;
+
+    if (link != m_recorderDeskLink.data()) {
+        QObject::disconnect(m_recorderDeskNames);
+        m_recorderDeskLink = link;
+        if (link)
+            m_recorderDeskNames = connect(link, &mix::ConsoleLink::channelNameReceived,
+                                          m_recorderWindow.data(), &ui::RecorderWindow::applyDeskChannelName);
+    }
+    if (!up) {
+        m_recorderWindow->setDeskAvailable(false);
+        return;
+    }
+    const QString model = link->capabilities().model;
+    // Going available makes the window ask for every row's name (blanks only).
+    m_recorderWindow->setDeskAvailable(true, model.isEmpty() ? link->protocolName() : model);
 }
 
 void MainWindow::recordMarkerForCue(cues::Cue *cue)

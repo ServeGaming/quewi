@@ -1,17 +1,114 @@
 #include "mix/ConsoleLink.h"
 
+#include <QTimer>
+
 #include <algorithm>
 
 namespace quewi::mix {
 
-ConsoleLink::ConsoleLink(QObject *parent) : QObject(parent) {}
+ConsoleLink::ConsoleLink(QObject *parent) : QObject(parent)
+{
+    m_nameTimer = new QTimer(this);
+    m_nameTimer->setSingleShot(true);
+    m_nameTimer->setInterval(kNameQueryTimeoutMs);
+    connect(m_nameTimer, &QTimer::timeout, this, &ConsoleLink::onNameQueryTimeout);
+}
 ConsoleLink::~ConsoleLink() = default;
 
 void ConsoleLink::setState(State s)
 {
     if (m_state == s) return;
     m_state = s;
+    // Queued name queries belong to the connection that asked for them.
+    if (s != State::Connected) cancelChannelNames();
     emit stateChanged(s);
+}
+
+// ── Channel names ────────────────────────────────────────────────────
+
+void ConsoleLink::requestChannelNames(int first, int last)
+{
+    if (m_state != State::Connected || !m_caps.channelNames) return;
+    first = std::max(first, 1);
+    last  = std::min(last, m_caps.channelCount);
+    if (first > last) return;
+    if (!channelNamesPending()) {           // a fresh run
+        m_nameRetried.clear();
+        m_nameSilentWindows = 0;
+        m_nameHeardAny = false;
+    }
+    for (int ch = first; ch <= last; ++ch)
+        if (!m_nameInFlight.contains(ch) && !m_nameQueue.contains(ch))
+            m_nameQueue.push_back(ch);
+    pumpNameQueries();
+}
+
+void ConsoleLink::pumpNameQueries()
+{
+    while (m_nameInFlight.size() < kNameQueriesInFlight && !m_nameQueue.isEmpty()) {
+        const int ch = m_nameQueue.takeFirst();
+        m_nameInFlight.insert(ch);
+        queryChannelName(ch);
+    }
+    if (m_nameInFlight.isEmpty()) {
+        m_nameTimer->stop();
+        return;
+    }
+    if (!m_nameTimer->isActive()) m_nameTimer->start();
+}
+
+void ConsoleLink::noteChannelName(int channel, const QString &name)
+{
+    if (!isChannelValid(channel)) return;
+    const bool wasPending = m_nameInFlight.remove(channel) || m_nameQueue.removeOne(channel);
+    if (wasPending) {
+        // Progress: the silence window starts again from this answer.
+        m_nameHeardAny = true;
+        m_nameSilentWindows = 0;
+        if (!m_nameInFlight.isEmpty()) m_nameTimer->start();
+    }
+    emit channelNameReceived(channel, name);
+    if (wasPending) {
+        pumpNameQueries();
+        if (!channelNamesPending()) emit channelNamesFinished();
+    }
+}
+
+void ConsoleLink::onNameQueryTimeout()
+{
+    if (m_nameInFlight.isEmpty()) return;
+    ++m_nameSilentWindows;
+
+    // Two silent windows and never a single answer: this desk doesn't do
+    // names (or isn't listening). Stop asking, quietly.
+    if (m_nameSilentWindows >= 2 && !m_nameHeardAny) {
+        cancelChannelNames();
+        emit channelNamesFinished();
+        return;
+    }
+
+    // Re-send what's outstanding once (UDP loses things); drop anything that
+    // has already had its second chance and move on to the rest.
+    const QList<int> stuck(m_nameInFlight.begin(), m_nameInFlight.end());
+    for (int ch : stuck) {
+        if (m_nameRetried.contains(ch)) {
+            m_nameInFlight.remove(ch);
+        } else {
+            m_nameRetried.insert(ch);
+            queryChannelName(ch);
+        }
+    }
+    pumpNameQueries();
+    if (!channelNamesPending()) emit channelNamesFinished();
+}
+
+void ConsoleLink::cancelChannelNames()
+{
+    m_nameQueue.clear();
+    m_nameInFlight.clear();
+    m_nameRetried.clear();
+    m_nameSilentWindows = 0;
+    if (m_nameTimer) m_nameTimer->stop();
 }
 
 void ConsoleLink::setCapabilities(const Capabilities &caps)

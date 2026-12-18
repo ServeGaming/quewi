@@ -65,6 +65,12 @@ public:
     bool    canFireNext() const;   // console connected AND a cue is queued
     QString dcaGoTooltip() const;  // describes the next cue, or why disabled
 
+    // The console this view fires at: its own, or the main view's when
+    // detached. Null when nothing's been connected. Public so other windows
+    // (the Show Recorder's "Names from desk") can READ from the desk;
+    // mixStateChanged() fires whenever it, or its state, changes.
+    mix::ConsoleLink *activeLink() const;
+
     // Add a mix cue after the selection (or at the end), and start editing it.
     void addCue();
     // Delete the selected cue.
@@ -108,9 +114,7 @@ private:
     void checkSceneSafe();
     mix::MixCue *selectedCue() const;
 
-    // The console this view fires at: its own, or the main view's when
-    // detached. consoleOwner() is the view that owns it (and its live cue).
-    mix::ConsoleLink *activeLink() const;
+    // consoleOwner() is the view that owns the console link (and its live cue).
     MixView          *consoleOwner();
     bool              consoleConnected() const;
     // The show's registered channels — the only ones a cue may mute.

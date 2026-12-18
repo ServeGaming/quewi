@@ -45,6 +45,14 @@ public:
     }
 
     QString productName = QStringLiteral("DM7");
+    bool answerNames = true;
+    QHash<int, QString> names;   // 1-based channel → name; absent = ""
+
+    // Raw bytes, for splitting a UTF-8 character across two TCP reads.
+    void pushRaw(const QByteArray &bytes)
+    {
+        if (peer) { peer->write(bytes); peer->flush(); }
+    }
 
 private slots:
     void onReadyRead()
@@ -60,6 +68,12 @@ private slots:
                 push(QStringLiteral("OK devinfo productname \"%1\"").arg(productName));
             else if (line == QLatin1String("devinfo version"))
                 push(QStringLiteral("OK devinfo version \"1.60\""));
+            else if (answerNames && line.startsWith(QLatin1String("get MIXER:Current/InCh/Label/Name "))) {
+                const QStringList parts = line.split(u' ');
+                const int x = parts.value(2).toInt();
+                push(QStringLiteral("OK get MIXER:Current/InCh/Label/Name %1 0 %2")
+                         .arg(x).arg(dm7::quote(names.value(x + 1))));
+            }
         }
     }
 
@@ -298,6 +312,119 @@ private slots:
         desk->push(QStringLiteral("ERROR get UnknownAddress"));
         QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 1000);
         QCOMPARE(link->state(), ConsoleLink::State::Connected);
+    }
+
+    // ── Channel names ────────────────────────────────────────────────
+
+    void readsChannelNames()
+    {
+        desk->names = {{1, QStringLiteral("Lead Vox")}, {2, QStringLiteral("Baker's Wife")},
+                       {3, QStringLiteral("Say \"hi\"")}, {5, QStringLiteral("Jäger ☆")}};
+        connectAndSettle();
+        QVERIFY(link->capabilities().channelNames);
+
+        QHash<int, QString> got;
+        connect(link.get(), &ConsoleLink::channelNameReceived, this,
+                [&](int ch, const QString &n) { got.insert(ch, n); });
+        QSignalSpy done(link.get(), &ConsoleLink::channelNamesFinished);
+        QSignalSpy surfaceDca(link.get(), &ConsoleLink::surfaceDcaAssignmentChanged);
+        QSignalSpy surfaceMute(link.get(), &ConsoleLink::surfaceChannelMuteChanged);
+
+        link->requestChannelNames(1, 6);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        QCOMPARE(got.size(), 6);
+        QCOMPARE(got.value(1), QStringLiteral("Lead Vox"));
+        QCOMPARE(got.value(2), QStringLiteral("Baker's Wife"));
+        QCOMPARE(got.value(3), QStringLiteral("Say \"hi\""));   // escaped on the wire
+        QCOMPARE(got.value(4), QString());                     // "" is a real answer
+        QCOMPARE(got.value(5), QStringLiteral("Jäger ☆"));      // UTF-8
+        // 0-based on the wire, quoted-string get.
+        QVERIFY(!desk->matching(QStringLiteral("get MIXER:Current/InCh/Label/Name 0 0")).isEmpty());
+        QVERIFY(!desk->matching(QStringLiteral("get MIXER:Current/InCh/Label/Name 5 0")).isEmpty());
+        QVERIFY(desk->matching(QStringLiteral("get MIXER:Current/InCh/Label/Name 6 0")).isEmpty());
+        // Names are not surface changes.
+        QCOMPARE(surfaceDca.size(), 0);
+        QCOMPARE(surfaceMute.size(), 0);
+    }
+
+    void channelNamesArePaced()
+    {
+        desk->answerNames = false;
+        connectAndSettle();
+        const QString get = QStringLiteral("get MIXER:Current/InCh/Label/Name");
+        link->requestChannelNames(1, 120);
+        QVERIFY(awaitLines(get, ConsoleLink::kNameQueriesInFlight));
+        QTest::qWait(100);
+        // Only a batch goes out until answers come back.
+        QCOMPARE(desk->matching(get).size(), ConsoleLink::kNameQueriesInFlight);
+
+        // Answer one → exactly one more goes out.
+        desk->push(QStringLiteral("OK get MIXER:Current/InCh/Label/Name 0 0 \"Vox\""));
+        QVERIFY(awaitLines(get, ConsoleLink::kNameQueriesInFlight + 1));
+        QTest::qWait(100);
+        QCOMPARE(desk->matching(get).size(), ConsoleLink::kNameQueriesInFlight + 1);
+
+        // Now answer everything as it comes: all 120 arrive.
+        desk->answerNames = true;
+        QHash<int, QString> got;
+        connect(link.get(), &ConsoleLink::channelNameReceived, this,
+                [&](int ch, const QString &n) { got.insert(ch, n); });
+        QSignalSpy done(link.get(), &ConsoleLink::channelNamesFinished);
+        // The outstanding 8 were sent before answering was on: answer them by hand.
+        for (int x = 1; x <= ConsoleLink::kNameQueriesInFlight; ++x)
+            desk->push(QStringLiteral("OK get MIXER:Current/InCh/Label/Name %1 0 \"\"").arg(x));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+        QCOMPARE(got.size(), 119);          // 2…120 (1 arrived before the spy)
+        QVERIFY(!link->channelNamesPending());
+    }
+
+    void silentDeskGivesUpOnNamesQuietly()
+    {
+        desk->answerNames = false;
+        connectAndSettle();
+        QSignalSpy errors(link.get(), &ConsoleLink::errorOccurred);
+        QSignalSpy done(link.get(), &ConsoleLink::channelNamesFinished);
+        link->requestChannelNames(1, 40);
+        // Two silent windows, then it stops asking.
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, ConsoleLink::kNameQueryTimeoutMs * 2 + 5000);
+        QVERIFY(!link->channelNamesPending());
+        QCOMPARE(errors.size(), 0);
+        // The first batch, re-sent once; never the rest.
+        QCOMPARE(desk->matching(QStringLiteral("get MIXER:Current/InCh/Label/Name")).size(),
+                 ConsoleLink::kNameQueriesInFlight * 2);
+        QVERIFY(link->state() == ConsoleLink::State::Connected);
+    }
+
+    void notifyRenameIsReported()
+    {
+        connectAndSettle();
+        QSignalSpy names(link.get(), &ConsoleLink::channelNameReceived);
+        QSignalSpy surfaceDca(link.get(), &ConsoleLink::surfaceDcaAssignmentChanged);
+        desk->push(QStringLiteral("NOTIFY set MIXER:Current/InCh/Label/Name 9 0 \"Witch\""));
+        QTRY_COMPARE_WITH_TIMEOUT(names.size(), 1, 2000);
+        QCOMPARE(names[0][0].toInt(), 10);
+        QCOMPARE(names[0][1].toString(), QStringLiteral("Witch"));
+        QCOMPARE(surfaceDca.size(), 0);
+    }
+
+    // A multi-byte UTF-8 character split across two TCP reads must not mangle.
+    void utf8NameSplitAcrossReads()
+    {
+        connectAndSettle();
+        QSignalSpy names(link.get(), &ConsoleLink::channelNameReceived);
+        const QByteArray line = QStringLiteral("NOTIFY set MIXER:Current/InCh/Label/Name 0 0 \"Zoë\"\n").toUtf8();
+        const qsizetype cut = line.indexOf("\xC3") + 1;   // between the two bytes of ë
+        desk->pushRaw(line.left(cut));
+        QTest::qWait(50);
+        desk->pushRaw(line.mid(cut));
+        QTRY_COMPARE_WITH_TIMEOUT(names.size(), 1, 2000);
+        QCOMPARE(names[0][1].toString(), QStringLiteral("Zoë"));
+    }
+
+    void namesNotRequestedWhenDisconnected()
+    {
+        link->requestChannelNames(1, 8);
+        QVERIFY(!link->channelNamesPending());
     }
 
     void badHostFailsCleanly()

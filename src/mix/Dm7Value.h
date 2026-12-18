@@ -66,6 +66,10 @@ QString getCommand(const QString &address, int x0, int y0);
 inline constexpr auto kDcaAssign = "MIXER:Current/InCh/DCA/Assign";
 inline constexpr auto kChannelOn = "MIXER:Current/InCh/Fader/On";
 inline constexpr auto kDcaName   = "MIXER:Current/DCA/Label/Name";
+// Input channel name: X = channel (0-based), Y = 0, a quoted string. NOT
+// InCh/Fader/Name (a documentation error elsewhere). Max length disputed —
+// official spec 8, community table 64 — so it's read as-is, never truncated.
+inline constexpr auto kChannelName = "MIXER:Current/InCh/Label/Name";
 inline constexpr auto kDcaColor  = "MIXER:Current/DCA/Label/Color";
 inline constexpr auto kDcaLevel  = "MIXER:Current/DCA/Fader/Level";
 inline constexpr auto kMuteGrpOn = "MIXER:Current/MuteGrpCtrl/On";  // NOT MuteMaster

@@ -1030,6 +1030,17 @@ QString ShowRecorder::whyNot(const RecorderSettings &s) const
                 .arg(QDir::toNativeSeparators(folder));
     }
 
+#if defined(Q_OS_MACOS) && QT_CONFIG(permissions)
+    // Refused microphone access means CoreAudio hands quewi silence (or
+    // nothing) — every meter flat, a take of zeros. Say why up front.
+    if (!testing::hooks().sourceFactory) {
+        if (auto *app = QCoreApplication::instance();
+            app && app->checkPermission(QMicrophonePermission{}) == Qt::PermissionStatus::Denied)
+            return tr("Microphone access is turned off for quewi. Allow it under "
+                      "System Settings > Privacy & Security > Microphone.");
+    }
+#endif
+
     InputDevice dev;
     if (!resolveDevice(s.deviceId, &dev)) {
         return inputDevices().isEmpty()

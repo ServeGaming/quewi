@@ -62,6 +62,9 @@ signals:
 protected:
     void writeDcaAssignment(int channel, const DcaSet &previous,
                             const DcaSet &next, bool previousKnown) override;
+    // /ch/NN/config/name with no args — a get, sent from rx so the reply
+    // comes back there.
+    void queryChannelName(int channel) override;
 
 private slots:
     void onRxReadyRead();
