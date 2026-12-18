@@ -200,6 +200,13 @@ target_sources(test_collab_ui PRIVATE
     ${CMAKE_SOURCE_DIR}/resources/resources.qrc
 )
 
+# Show Recorder (docs/dev/show-recorder.md): the BWF/RF64 writer + reader,
+# timecode math with LTC/MTC decoding, and the engine end to end with a fake
+# capture source (no audio hardware).
+quewi_add_test(record_formats  Qt6::Test quewi_record)
+quewi_add_test(record_timecode Qt6::Test quewi_record)
+quewi_add_test(show_recorder   Qt6::Test quewi_record)
+
 # On Windows, Qt's DLLs need to be reachable via PATH at test runtime.
 if(WIN32)
     foreach(name ${_quewi_test_names})
