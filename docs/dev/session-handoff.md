@@ -839,9 +839,14 @@ offered or deleted. Stray locks with no journal are tidied if stale.
   3. **Inspector** — Fable agent in a worktree: long-name resize glitch root-cause fix (ship
      separately) + a New design switchable in View → Inspector Design (default Classic). Matthew
      wants to SEE the new design (send PNGs) before deciding; if he likes it, purge Classic.
-  4. **Collaboration part 3** — Opus agent in a worktree: guest GO fires the guest's own next
-     cue; share only chosen lists; per-cue "Plays on" (context menu + `ui::PlaysOnPicker` to wire
-     into the Inspector after #3 lands).
+  4. **Collaboration part 3** — MERGED (Opus): guest GO sends `go {cue,list}` and the host fires
+     that cue (host setting "A guest's GO fires": their own next cue (default) / the host's);
+     share only chosen lists (`core::CollabShare`, ShareListsEditor, saved in the show); per-cue
+     `playsOn` field (right-click → Plays on, optional column; fallback by role when absent).
+     Protocol v1, additive (1.3.5 mixes handled). e2e `collab_part3.py` 22/22, collab_e2e 34/34.
+     **TODO after #3: wire `ui::PlaysOnPicker` into the Inspector** (MainWindow::playsOnMachines /
+     applyPlaysOn are private → friend or public). Known gaps: soundboard grid layout and mix
+     channels still sync when unshared; playing/standby state can name a hidden cue.
   - Build dir note: `build/windows-release` needed `cmake --preset windows-release --fresh
     -DCMAKE_PREFIX_PATH=C:/Qt/6.11.0/msvc2022_64 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl`
     (MSVC was updated to 14.52; a Swift clang on PATH gets picked otherwise). `collab_net` used a
