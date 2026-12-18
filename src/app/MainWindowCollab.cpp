@@ -20,6 +20,7 @@
 #include "ui/ActiveCuesPanel.h"
 #include "ui/CollabPanel.h"
 #include "ui/CueListView.h"
+#include "ui/Inspector.h"
 #include "ui/TransportBar.h"
 #include "osc/OscEngine.h"
 #include "ui/MixView.h"
@@ -41,6 +42,10 @@
 #include <QFileInfo>
 #include <QHostInfo>
 #include <QMenu>
+#include <QScrollArea>
+#include <QAbstractSpinBox>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QSettings>
 #include <QStatusBar>
 #include <QSysInfo>
@@ -796,6 +801,93 @@ void MainWindow::registerTestHooks()
             r.address = QStringLiteral("/quewi/test/reply/activeRows");
             r.args = { osc::Argument::s(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))) };
             m_oscEngine->sendReply(to, r);
+        }, Qt::QueuedConnection);
+    });
+    // Replies /quewi/test/reply/inspectorMetrics s JSON: what the Inspector and
+    // the window measure right now. "contentMin" over "viewport" means the
+    // right-hand side of the panel is cut off; "windowMin" is how narrow the
+    // window can go; "widest" names the widgets asking for the most room.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/inspectorMetrics"), [this](const osc::Message &) {
+        osc::Destination to;
+        to.host = m_oscEngine->lastSenderHost();
+        to.port = m_oscEngine->lastSenderPort();
+        to.transport = osc::Destination::Udp;
+        QMetaObject::invokeMethod(this, [this, to] {
+            QJsonObject o;
+            auto *scroll = m_inspector ? m_inspector->findChild<QScrollArea *>(QStringLiteral("inspectorScroll"))
+                                       : nullptr;
+            QWidget *content = scroll ? scroll->widget() : nullptr;
+            o[QStringLiteral("dock")] = m_inspectorDock ? m_inspectorDock->width() : -1;
+            o[QStringLiteral("dockMin")] = m_inspectorDock ? m_inspectorDock->minimumSizeHint().width() : -1;
+            o[QStringLiteral("floating")] = m_inspectorDock && m_inspectorDock->isFloating();
+            o[QStringLiteral("inspector")] = m_inspector ? m_inspector->width() : -1;
+            o[QStringLiteral("inspectorMin")] = m_inspector ? m_inspector->minimumSizeHint().width() : -1;
+            o[QStringLiteral("viewport")] = scroll ? scroll->viewport()->width() : -1;
+            o[QStringLiteral("content")] = content ? content->width() : -1;
+            o[QStringLiteral("contentMin")] = content ? content->minimumSizeHint().width() : -1;
+            o[QStringLiteral("window")] = width();
+            o[QStringLiteral("windowMin")] = std::max(minimumSizeHint().width(), minimumWidth());
+            o[QStringLiteral("centralMin")] = centralWidget() ? centralWidget()->minimumSizeHint().width() : -1;
+            // Anything in the panel that sticks out past its right edge.
+            int overhang = 0;
+            QJsonArray widest;
+            if (content && scroll) {
+                const int edge = scroll->viewport()->width();
+                for (auto *w : content->findChildren<QWidget *>()) {
+                    if (!w->isVisibleTo(content)) continue;
+                    const int right = w->mapTo(content, QPoint(w->width(), 0)).x();
+                    overhang = std::max(overhang, right - edge);
+                    if (w->minimumSizeHint().width() > 150)
+                        widest.append(QStringLiteral("%1/%2 min %3")
+                                          .arg(QString::fromLatin1(w->metaObject()->className()), w->objectName())
+                                          .arg(w->minimumSizeHint().width()));
+                }
+            }
+            // Fields squeezed too small to read or hit.
+            QJsonArray crushed;
+            if (content)
+                for (auto *w : content->findChildren<QWidget *>()) {
+                    if (!w->isVisibleTo(content)) continue;
+                    const bool field = qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QComboBox *>(w)
+                                       || (qobject_cast<QLineEdit *>(w)
+                                           && !qobject_cast<QAbstractSpinBox *>(w->parentWidget())
+                                           && !qobject_cast<QComboBox *>(w->parentWidget()));
+                    if (field && w->width() < 44)
+                        crushed.append(QStringLiteral("%1 %2 px")
+                                           .arg(QString::fromLatin1(w->metaObject()->className())).arg(w->width()));
+                }
+            o[QStringLiteral("crushed")] = crushed;
+            o[QStringLiteral("overhang")] = overhang;
+            o[QStringLiteral("widest")] = widest;
+            osc::Message r;
+            r.address = QStringLiteral("/quewi/test/reply/inspectorMetrics");
+            r.args = { osc::Argument::s(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))) };
+            m_oscEngine->sendReply(to, r);
+        }, Qt::QueuedConnection);
+    });
+    // [i on] floats the Inspector dock (as dragging it out would), or docks it.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/inspectorFloat"), [this](const osc::Message &m) {
+        const bool on = !m.args.empty() && std::holds_alternative<qint32>(m.args[0].value)
+                        && std::get<qint32>(m.args[0].value) != 0;
+        QMetaObject::invokeMethod(this, [this, on] {
+            if (m_inspectorDock) m_inspectorDock->setFloating(on);
+        }, Qt::QueuedConnection);
+    });
+    // [i w, i h] resizes the floating Inspector window.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/inspectorFloatSize"), [this](const osc::Message &m) {
+        if (m.args.size() < 2 || !std::holds_alternative<qint32>(m.args[0].value)
+            || !std::holds_alternative<qint32>(m.args[1].value)) return;
+        const int w = std::get<qint32>(m.args[0].value), h = std::get<qint32>(m.args[1].value);
+        QMetaObject::invokeMethod(this, [this, w, h] {
+            if (m_inspectorDock && m_inspectorDock->isFloating()) m_inspectorDock->resize(w, h);
+        }, Qt::QueuedConnection);
+    });
+    // [s path] saves a picture of just the Inspector.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/grabInspector"), [this](const osc::Message &m) {
+        if (m.args.empty() || !std::holds_alternative<QString>(m.args[0].value)) return;
+        const QString path = std::get<QString>(m.args[0].value);
+        QMetaObject::invokeMethod(this, [this, path] {
+            if (m_inspector) m_inspector->grab().save(path);
         }, Qt::QueuedConnection);
     });
     m_oscEngine->subscribe(QStringLiteral("/quewi/test/grab"), [this](const osc::Message &m) {

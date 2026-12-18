@@ -28,6 +28,12 @@ splitter** *(new in 1.1.0)* to size the Inspector so everything in
 it fits. The Inspector is also dockable — drag its title bar out to
 float it on a second monitor.
 
+The Inspector keeps the width you give it, whatever cue you select.
+Its contents always fit that width: on a narrow panel (below about
+380 pixels) the labels move above their fields and rows of buttons
+wrap onto a second line. A long cue name, file name or path is cut
+short with "…"; hover over it to read all of it.
+
 ### Tearing off a section
 
 Each type-specific section (Audio, Fade, Light, Visual, a

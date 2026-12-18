@@ -39,6 +39,20 @@
   says. There's a **Plays on** column too.
   [Choosing where one cue plays →](../using-quewi/collaboration.md#choosing-where-one-cue-plays)
 
+### Fixed
+
+- **The Inspector no longer runs off the edge of its panel.** On a narrow
+  panel (always, on a 1280-pixel-wide screen) the right-hand side of an audio,
+  video or group cue was cut off: the gain fader, **Browse…** and the Reset
+  buttons couldn't be reached without floating the panel and stretching it.
+  Everything now fits the panel at any width. Below about 380 pixels the labels
+  move above their fields, and rows of buttons wrap.
+- **Long names can't resize the Inspector.** A long cue name, file name, path,
+  port name or error message is cut short with "…" (hover to read all of it)
+  and never changes the panel's width or the window's minimum size.
+- An audio cue's file details stayed red after you had selected a cue whose
+  file failed to load.
+
 ## 1.3.5 (2026-12-03)
 
 ### New

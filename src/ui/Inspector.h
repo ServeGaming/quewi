@@ -58,6 +58,9 @@ public:
     // clipping them (content + vertical scrollbar). Double-clicking the
     // Inspector's divider sizes the dock to this.
     int contentWidthHint() const;
+    // Fixed: what the dock asks for never depends on the cue (see the .cpp).
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
 
 signals:
     // "Edit sound…" on a video cue: open the audio editor on its soundtrack.
@@ -77,6 +80,7 @@ protected:
     // Keeps each poppable section's ⤢ button pinned to the top-right corner as
     // the section (or its floating window) resizes.
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private slots:
     void onCueChanged();
@@ -174,6 +178,15 @@ private slots:
 private:
     void rebuild();
     void rebuildFadeTargets();
+    // Every combo asks for a fixed, modest width whatever it lists; run after
+    // each rebuild so one created later can't slip through.
+    void tameWidths();
+    void tameCombo(QComboBox *combo);
+    // Below m_narrowBelow px the form rows put their label above the field
+    // (the field gets the whole width) instead of squeezing beside it.
+    void updateNarrowMode();
+    bool m_narrow = false;
+    int  m_narrowBelow = 380;
 
     // ── Detachable sections (drag to tear off) ────────────────────────
     // Grab a section by its title strip and drag it out — past a small

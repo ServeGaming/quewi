@@ -1,5 +1,7 @@
 #include "ui/Inspector.h"
 
+#include "ui/ElidedLabel.h"
+#include "ui/FlowLayout.h"
 #include "ui/Theme.h"
 
 #include "audio/AudioCue.h"
@@ -63,6 +65,7 @@
 #include <QToolButton>
 #include <QBoxLayout>
 #include <QEvent>
+#include <QResizeEvent>
 #include <QApplication>
 #include <QMouseEvent>
 #include <QWindow>
@@ -146,6 +149,14 @@ Inspector::Inspector(QWidget *parent)
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *content = new QWidget(scroll);
     content->setObjectName(QStringLiteral("inspectorContent"));
+    // The contents are always exactly as wide as the panel. Left to itself the
+    // scroll area never makes them narrower than their natural minimum, and
+    // with no sideways scrolling whatever was past the panel's edge (the gain
+    // fader, Browse, the Reset buttons) simply couldn't be reached: an audio
+    // cue wants 500 px and a docked Inspector on a 1280 px Mac stops at 428.
+    // "Ignored" tells the scroll area there is no such minimum, so the rows
+    // squeeze instead. Nothing a cue is called can change that.
+    content->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     scroll->setWidget(content);
     root->addWidget(scroll);
 
@@ -219,7 +230,7 @@ Inspector::Inspector(QWidget *parent)
 
     auto *headerRow = new QHBoxLayout();
     headerRow->setContentsMargins(0, 0, 0, 0);
-    m_typeLabel = new QLabel(tr("No cue selected"), this);
+    m_typeLabel = new ElidedLabel(tr("No cue selected"), this);
     m_typeLabel->setObjectName(QStringLiteral("typeLabel"));
     headerRow->addWidget(m_typeLabel, 1);
     m_colorChip = new QPushButton(tr("Color…"), this);
@@ -339,8 +350,7 @@ Inspector::Inspector(QWidget *parent)
         // field with a working hex sequence. Saves operators from looking
         // up status-byte tables. Channel defaults to 1 — that's almost
         // always what you want, and the user can hand-edit the nibble.
-        auto *presetsRow = new QHBoxLayout();
-        presetsRow->setContentsMargins(0, 0, 0, 0);
+        auto *presetsRow = new FlowRow(m_midiGroup);   // wraps when the panel is narrow
         auto setBytes = [this](const QString &hex) {
             m_midiBytes->setText(hex);
             m_midiBytes->setFocus();
@@ -369,7 +379,6 @@ Inspector::Inspector(QWidget *parent)
             b->setFlat(true);
             presetsRow->addWidget(b);
         }
-        presetsRow->addStretch(1);
         f->addRow(tr("Presets"), presetsRow);
     }
     outer->addWidget(m_midiGroup);
@@ -423,6 +432,10 @@ Inspector::Inspector(QWidget *parent)
         gv->addLayout(f);
         m_groupChildren = new QListWidget(m_groupGroup);
         m_groupChildren->setMinimumHeight(120);
+        // Long names are cut with "…" (the whole line is in the tooltip)
+        // instead of growing a sideways scroll bar.
+        m_groupChildren->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_groupChildren->setTextElideMode(Qt::ElideRight);
         gv->addWidget(m_groupChildren);
         auto *picker = new QHBoxLayout();
         m_groupChildPicker = new QComboBox(m_groupGroup);
@@ -493,7 +506,8 @@ Inspector::Inspector(QWidget *parent)
     modeRow->addStretch(1);
     waveColumn->addLayout(modeRow);
 
-    m_audioMeta = new QLabel(QStringLiteral(" "), m_audioGroup);
+    // Elided: "Decode failed: <the decoder's message>" can be any length.
+    m_audioMeta = new ElidedLabel(QStringLiteral(" "), m_audioGroup);
     m_audioMeta->setObjectName(QStringLiteral("audioMeta"));
     waveColumn->addWidget(m_audioMeta);
 
@@ -1015,7 +1029,7 @@ Inspector::Inspector(QWidget *parent)
         vsForm->addRow(tr("Output"), m_vsOutput);
         vsOuter->addLayout(vsForm);
 
-        auto *btnRow = new QHBoxLayout();
+        auto *btnRow = new FlowRow(m_videoSoundGroup);   // three long buttons: wraps when narrow
         m_vsEditBtn = new QPushButton(tr("Edit sound…"), m_videoSoundGroup);
         m_vsEditBtn->setToolTip(tr("Open the soundtrack in the audio editor: effects, "
                                    "presets, EQ, trims"));
@@ -1028,8 +1042,7 @@ Inspector::Inspector(QWidget *parent)
         btnRow->addWidget(m_vsEditBtn);
         btnRow->addWidget(m_vsLightBtn);
         btnRow->addWidget(m_videoToAudioBtn);
-        btnRow->addStretch(1);
-        vsOuter->addLayout(btnRow);
+        vsOuter->addWidget(btnRow);
     }
     outer->addWidget(m_videoSoundGroup);
 
@@ -1273,16 +1286,70 @@ Inspector::Inspector(QWidget *parent)
     // list cues by name, which is usually a file name. One long name made the
     // panel ask for 1500 px and fight the window (squashed on a Mac). Ask for
     // a sensible width instead; the open list still shows whole names.
-    for (auto *combo : findChildren<QComboBox *>()) {
-        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        combo->setMinimumContentsLength(14);
-        combo->view()->setTextElideMode(Qt::ElideNone);
-    }
+    // tameWidths() does it, here and again after every rebuild(), so a combo
+    // added later (or by a future section) gets the same treatment.
+    tameWidths();
 
     setCue(nullptr);
 }
 
 Inspector::~Inspector() = default;
+
+// ── Width discipline ───────────────────────────────────────────────────
+// The Inspector's width belongs to the operator. Nothing inside it - a cue
+// name, a file name, a path, a port name, an error message - may change what
+// the dock asks for, so these never look at the contents:
+
+QSize Inspector::sizeHint() const
+{
+    return { 420, QWidget::sizeHint().height() };
+}
+
+QSize Inspector::minimumSizeHint() const
+{
+    return { 280, QWidget::minimumSizeHint().height() };
+}
+
+void Inspector::tameCombo(QComboBox *combo)
+{
+    if (!combo || combo->property("quewiTamed").toBool()) return;
+    combo->setProperty("quewiTamed", true);
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setMinimumContentsLength(14);
+    combo->view()->setTextElideMode(Qt::ElideNone);
+    // The closed combo cuts a long entry with "…"; show the whole of it on
+    // hover (unless the combo already explains itself).
+    if (combo->toolTip().isEmpty()) {
+        auto show = [combo](const QString &text) { combo->setToolTip(text); };
+        connect(combo, &QComboBox::currentTextChanged, combo, show);
+        show(combo->currentText());
+    }
+}
+
+void Inspector::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateNarrowMode();
+}
+
+void Inspector::updateNarrowMode()
+{
+    // By the panel's own width, which only the operator changes - never by
+    // what's in it - so this can't flip back and forth on its own.
+    const bool narrow = width() < m_narrowBelow;
+    if (narrow == m_narrow) return;
+    m_narrow = narrow;
+    for (auto *form : findChildren<QFormLayout *>())
+        form->setRowWrapPolicy(narrow ? QFormLayout::WrapAllRows : QFormLayout::DontWrapRows);
+}
+
+void Inspector::tameWidths()
+{
+    for (auto *combo : findChildren<QComboBox *>()) tameCombo(combo);
+    // Read-only path fields scroll sideways; the whole path is in the tooltip.
+    for (QLineEdit *path : { m_audioPath, m_visualPath })
+        if (path) path->setToolTip(path->text());
+}
 
 // ── Detachable sections (drag to tear off) ─────────────────────────────
 
@@ -1666,6 +1733,7 @@ void Inspector::rebuild()
                         }
                     }
                     auto *item = new QListWidgetItem(label, m_groupChildren);
+                    item->setToolTip(label);
                     item->setData(Qt::UserRole, QVariant::fromValue(id));
                 }
                 // Fill the picker with all cues except self.
@@ -1792,6 +1860,7 @@ void Inspector::rebuild()
                 .arg(file->sampleRate())
                 .arg(file->channelCount())
                 .arg(QString::number(file->durationSeconds(), 'f', 2)));
+            m_audioMeta->setStyleSheet(QString());   // not the last cue's error red
         } else if (auto file = audioCue->audioFile(); file && file->state() == audio::AudioFile::State::Failed) {
             m_audioMeta->setText(tr("Decode failed: %1").arg(file->errorString()));
             m_audioMeta->setStyleSheet(QStringLiteral("color:%1;")
@@ -1942,6 +2011,7 @@ void Inspector::rebuild()
         m_fadeDuration->setValue(fadeCue->durationSeconds());
     }
 
+    tameWidths();
     m_loading = false;
 }
 

@@ -31,6 +31,10 @@ add_library(quewi_ui STATIC
     CueListView.cpp
     Inspector.h
     Inspector.cpp
+    ElidedLabel.h
+    ElidedLabel.cpp
+    FlowLayout.h
+    FlowLayout.cpp
     TransportBar.h
     TransportBar.cpp
     PreferencesDialog.h
