@@ -828,6 +828,15 @@ offered or deleted. Stray locks with no journal are tidied if stale.
   association, Record Show "Open last take", open the audio editor from `editStemRequested`,
   "Make a cue from selection" → new audio cue, e2e test, user docs, release notes. No version
   bump without Matthew's OK.
+  - ENGINE MERGED on main (Opus; 8949e6e..2db71bc): RecordingSession.cpp + test_recording_session
+    (16/16), alsoPerChannelFiles, AudioEditorWindow cue-less ctor + `editingFinished` signal.
+    **Bug fixed: phase-1/1.4.0 takes have a 50-byte fmt chunk (extra GUID bytes) that FFmpeg /
+    QAudioDecoder rejects** — new takes are correct; old 1.4.0 takes keep it (RecordingSession's
+    own reader opens them). Untested: real QAudioSink playback/resampler, 3 h × 32 stem takes
+    (edited-stem renders are mono float in RAM). 61/61 ctest, selftest 0.
+  - Matthew is testing the DM7: Yamaha Steinberg USB Driver 3.1.6 loaded (kmutil) after Reduced
+    Security. The DM7's computer port is the REAR USB-C (18×18); front USB-A are for sticks.
+    >18 ch = built-in Dante (144) via Dante Virtual Soundcard + Dante Controller.
 - **1.4.0 (2026-12-18)** — the "big release" Matthew OK'd ("do a big release when the UI fixes and
   everything else are done"). Contents below. Also in it: a collab file-fetch fix — a guest whose
   save of a host file failed (shared cache `.part` collision when two guests run on one PC, or a
