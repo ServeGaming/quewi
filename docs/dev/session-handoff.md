@@ -816,6 +816,18 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
+- **IN FLIGHT 2026-12-18 — Show Recorder phase 2 (Manage)**. Matthew: "the point of this is that
+  it can record separate stems but also that those stems are automatically in one file that can be
+  also separated back into stems inside quewi and have our audio editor built into that." Design:
+  docs/dev/show-recorder.md "Phase 2 in detail"; contract `src/record/RecordingSession.h`
+  (ed27411). Two worktree agents: Opus = engine (RecordingSession.cpp: peak cache, streaming
+  playback, non-destructive mix in the .quewirec, stem extraction for the audio editor, exports
+  Stems/Mixdown/Multitrack, `alsoPerChannelFiles` at record time, AudioEditorWindow cue-less
+  mode); Fable = RecordingWindow UI against a stub (stub NOT to be merged). Lead (me) does the app
+  wiring after both land: File → Open Recording…, Tools → Recordings…, .quewirec file
+  association, Record Show "Open last take", open the audio editor from `editStemRequested`,
+  "Make a cue from selection" → new audio cue, e2e test, user docs, release notes. No version
+  bump without Matthew's OK.
 - **1.4.0 (2026-12-18)** — the "big release" Matthew OK'd ("do a big release when the UI fixes and
   everything else are done"). Contents below. Also in it: a collab file-fetch fix — a guest whose
   save of a host file failed (shared cache `.part` collision when two guests run on one PC, or a
