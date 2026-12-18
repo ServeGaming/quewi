@@ -55,6 +55,12 @@ void MainWindow::wireInspector()
             });
     connect(m_inspector, &ui::Inspector::convertCueRequested,
             this, &MainWindow::convertCue, Qt::QueuedConnection);   // off the Inspector's stack
+    // Plays on (shared shows): the same machines and undo step as right-click → Plays on.
+    m_inspector->setPlaysOnProvider([this] { return playsOnMachines(); });
+    connect(m_inspector, &ui::Inspector::playsOnChosen, this,
+            [this](cues::Cue *cue, const QString &value, const QString &name) {
+                applyPlaysOn({ cue }, value, name);
+            });
 }
 
 void MainWindow::setupInspectorDesignMenu(QMenu *viewMenu)

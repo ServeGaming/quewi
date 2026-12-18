@@ -7,6 +7,7 @@
 #include <QPlainTextEdit>
 #include <QUndoStack>
 #include <QScrollArea>
+#include <QSignalSpy>
 
 #include "audio/AudioCue.h"
 #include "core/CueList.h"
@@ -143,6 +144,57 @@ private slots:
 
     // The New design moves the common fields into new rows. They must still be
     // the same live controls: edits reach the cue through the undo stack.
+    // "Plays on" (shared shows): a sound cue shows it once there's another
+    // computer to choose, a memo never does, and a choice is asked for (the
+    // window applies it as one undo step).
+    void playsOnRow_data()
+    {
+        QTest::addColumn<bool>("newDesign");
+        QTest::newRow("classic") << false;
+        QTest::newRow("new") << true;
+    }
+    void playsOnRow()
+    {
+        QFETCH(bool, newDesign);
+        core::Workspace ws;
+        auto *list = ws.cueLists().empty()
+                   ? ws.addCueList(std::make_unique<core::CueList>(QStringLiteral("Main")))
+                   : ws.cueLists().front().get();
+        auto sound = std::make_unique<audio::AudioCue>();
+        auto memo = std::make_unique<cues::MemoCue>();
+        auto *s = sound.get();
+        auto *m = memo.get();
+        list->insertCue(0, std::move(sound));
+        list->insertCue(1, std::move(memo));
+
+        ui::Inspector inspector(nullptr, newDesign ? ui::Inspector::Design::New
+                                                   : ui::Inspector::Design::Classic);
+        inspector.setWorkspace(&ws);
+        inspector.resize(420, 700);
+        inspector.show();
+        auto *pick = inspector.findChild<ui::PlaysOnPicker *>(QStringLiteral("inspectorPlaysOn"));
+        QVERIFY(pick);
+
+        inspector.setCue(s);
+        QVERIFY(!pick->isVisibleTo(&inspector));       // on its own: nothing to choose
+
+        QList<ui::PlaysOnPicker::Machine> machines{ { QUuid::createUuid().toString(), QStringLiteral("Proud Crane"), true } };
+        inspector.setPlaysOnProvider([&] { return machines; });
+        QVERIFY(pick->isVisibleTo(&inspector));
+        inspector.setCue(m);
+        QVERIFY(!pick->isVisibleTo(&inspector));       // a memo plays nowhere
+        inspector.setCue(s);
+        QVERIFY(pick->isVisibleTo(&inspector));
+
+        QSignalSpy chosen(&inspector, &ui::Inspector::playsOnChosen);
+        const int idx = pick->findText(QStringLiteral("Proud Crane"), Qt::MatchContains);
+        QVERIFY(idx >= 0);
+        pick->setCurrentIndex(idx);
+        if (chosen.isEmpty()) emit pick->activated(idx);
+        QCOMPARE(chosen.size(), 1);
+        QCOMPARE(chosen.first().at(1).toString(), machines.first().value);
+    }
+
     void bothDesignsEditTheCue_data()
     {
         QTest::addColumn<bool>("newDesign");

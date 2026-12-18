@@ -170,6 +170,10 @@ private:
     static constexpr int kMaxInFlight = 8;
     QSet<QString> m_inFlight;
     QHash<QString, int> m_missingTries;          // fileMissing answers per path
+    QHash<QString, int> m_saveTries;             // failed receives / saves per path
+    // A receive or save that failed (disk busy, a file locked by antivirus):
+    // ask again in a moment, a few times, instead of giving up for good.
+    void retrySaveLater(const QString &path);
     QList<QJsonObject> m_fetchQueue;
     void queueFetch(const QJsonObject &req);
     void fetchDone(const QString &path);

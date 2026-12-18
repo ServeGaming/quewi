@@ -570,10 +570,18 @@ void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes
     if (!f) {
         if (offset != 0) return;
         QDir().mkpath(QFileInfo(finalPath).absolutePath());
-        f = new QFile(finalPath + QStringLiteral(".part"));
+        // Our own .part: two copies of quewi sharing one cache (two guests on
+        // one computer) must never write into the same half-file.
+        f = new QFile(finalPath + QStringLiteral(".%1.part").arg(QCoreApplication::applicationPid()));
         if (!f->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            emit notice(tr("Couldn't save %1: %2").arg(QFileInfo(path).fileName(), f->errorString()));
+            if (m_saveTries.value(path) == 0)
+                emit notice(tr("Couldn't save %1: %2").arg(QFileInfo(path).fileName(), f->errorString()));
             delete f;
+            // The rest of this transfer is ignored (not requested any more);
+            // ask again shortly rather than never.
+            m_requested.remove(path);
+            fetchDone(path);
+            retrySaveLater(path);
             return;
         }
         m_incoming.insert(path, f);
@@ -582,36 +590,62 @@ void CollabGuest::handleChunk(const QJsonObject &header, const QByteArray &bytes
             { S("mtime"), header.value(S("mtime")) } });
     }
     if (offset != f->size() || f->write(bytes) != bytes.size()) {
-        emit notice(tr("Receiving %1 failed.").arg(QFileInfo(path).fileName()));
+        if (m_saveTries.value(path) == 0)
+            emit notice(tr("Receiving %1 failed; trying again.").arg(QFileInfo(path).fileName()));
         f->remove();
         delete m_incoming.take(path);
         m_incomingMeta.remove(path);
         m_requested.remove(path);
-        m_missingAt.insert(path, nowMs());
         fetchDone(path);
+        retrySaveLater(path);
         return;
     }
     if (offset + bytes.size() >= total) {
         f->close();
-        QFile::remove(finalPath);
-        if (f->rename(finalPath)) {
+        auto arrived = [&] {
             delete m_incoming.take(path);
             QFile meta(metaPathFor(finalPath));
             if (meta.open(QIODevice::WriteOnly | QIODevice::Truncate))
                 meta.write(QJsonDocument(m_incomingMeta.value(path)).toJson(QJsonDocument::Compact));
             m_incomingMeta.remove(path);
+            m_saveTries.remove(path);
             fetchDone(path);
             emit fileArrived(path, finalPath);
+        };
+        QFile::remove(finalPath);
+        if (f->rename(finalPath)) {
+            arrived();
+        } else if (QFileInfo(finalPath).size() == total) {
+            // The old copy couldn't be replaced because it's open (another
+            // quewi on this computer is playing it, or just saved the same
+            // file): it is this very file, so use it.
+            f->remove();
+            arrived();
         } else {
             f->remove();
             delete m_incoming.take(path);
             m_incomingMeta.remove(path);
             m_requested.remove(path);
-            m_missingAt.insert(path, nowMs());
             fetchDone(path);
-            emit notice(tr("Couldn't save %1.").arg(QFileInfo(path).fileName()));
+            if (m_saveTries.value(path) == 0)
+                emit notice(tr("Couldn't save %1; trying again.").arg(QFileInfo(path).fileName()));
+            retrySaveLater(path);
         }
     }
+}
+
+void CollabGuest::retrySaveLater(const QString &path)
+{
+    const int tries = ++m_saveTries[path];
+    if (tries > 4) {
+        emit notice(tr("Couldn't get %1 from the host.").arg(QFileInfo(path).fileName()));
+        m_missingAt.insert(path, nowMs());       // a later resolve may try again in 10 s
+        return;
+    }
+    // 1, 2, 4, 8 s: a locked file or a busy disk usually clears quickly.
+    QTimer::singleShot(1000 * (1 << (tries - 1)), this, [this, path] {
+        if (m_joined && !m_requested.contains(path)) resolve(path);
+    });
 }
 
 } // namespace quewi::collab

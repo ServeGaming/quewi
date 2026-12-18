@@ -5,6 +5,10 @@
 #include <QPointer>
 #include <QWidget>
 
+#include "ui/PlaysOnPicker.h"
+
+#include <functional>
+
 class QLabel;
 class QLineEdit;
 class QSpinBox;
@@ -70,7 +74,16 @@ public:
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
+    // "Plays on" (shared shows, docs/dev/collaboration.md Part 3): the
+    // computers that can be chosen. The row shows for sound / video cues when
+    // there are any, or when the cue already names one.
+    using PlaysOnMachines = std::function<QList<PlaysOnPicker::Machine>()>;
+    void setPlaysOnProvider(PlaysOnMachines fn) { m_playsOnProvider = std::move(fn); refreshPlaysOn(); }
+    void refreshPlaysOn();
+
 signals:
+    // The operator chose where the shown cue plays (MainWindow::applyPlaysOn).
+    void playsOnChosen(quewi::cues::Cue *cue, const QString &playsOn, const QString &playsOnName);
     // "Edit sound…" on a video cue: open the audio editor on its soundtrack.
     void editSoundRequested(quewi::audio::AudioCue *sound);
     // "Edit video…" on a video cue: open the video editor (trims, fades).
@@ -266,6 +279,8 @@ private:
     // when the show has no mix cues. m_headerForm is kept so the row can be
     // toggled without rebuilding the whole common header.
     QComboBox      *m_linkCombo  = nullptr;
+    PlaysOnPicker  *m_playsOnPick = nullptr;
+    PlaysOnMachines m_playsOnProvider;
     QFormLayout    *m_headerForm = nullptr;
 
     // Wait

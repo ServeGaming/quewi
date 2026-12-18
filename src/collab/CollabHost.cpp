@@ -1051,8 +1051,15 @@ void CollabHost::sendFile(Guest *g, const QJsonObject &req)
     const QString path = req.value(S("path")).toString();
     auto missing = [&] { send(g, { { S("op"), S("fileMissing") }, { S("path"), path } }); };
     if (!canServe(path)) { missing(); return; }
-    for (const auto &o : g->files)
-        if (o.path == path) return;          // already on its way
+    // Already on its way: the guest asking again means it dropped what it had
+    // (a failed save), so start that file over rather than carry on mid-way.
+    for (auto &o : g->files)
+        if (o.path == path) {
+            o.offset = 0;
+            if (o.file) o.file->seek(0);
+            pumpFiles(g);
+            return;
+        }
     if (int(g->files.size()) >= kMaxFileQueue) { missing(); return; }
 
     const QFileInfo fi(path);

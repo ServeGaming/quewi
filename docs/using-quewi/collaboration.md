@@ -98,7 +98,8 @@ both from the same show.
 ### Choosing where one cue plays
 
 A single cue can play somewhere other than its role. Right-click one or more
-cues in the cue list and choose **Plays on**:
+cues in the cue list and choose **Plays on**, or use the **Plays on** row in
+the Inspector of a sound or video cue:
 
 - **Default (by role)**: where the cue's role says (the normal setting).
 - **This computer (the host)**: always on the host.

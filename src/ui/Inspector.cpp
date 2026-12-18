@@ -300,6 +300,20 @@ Inspector::Inspector(QWidget *parent, Design design)
         "the other, so a sound cue and its mix scene stay in step."));
     form->addRow(tr("Linked DCA cue"), m_linkCombo);
 
+    // Where this cue plays in a shared show. Hidden unless there are other
+    // computers to choose (or the cue already names one): see refreshPlaysOn.
+    m_playsOnPick = new PlaysOnPicker(this);
+    m_playsOnPick->setObjectName(QStringLiteral("inspectorPlaysOn"));
+    m_playsOnPick->setToolTip(tr(
+        "In a shared show: which computer plays this cue. Default follows "
+        "the Sound / Video roles; if the chosen computer isn't connected at "
+        "GO, the cue plays by its role instead."));
+    form->addRow(tr("Plays on"), m_playsOnPick);
+    connect(m_playsOnPick, &PlaysOnPicker::valueChosen, this,
+            [this](const QString &value, const QString &name) {
+        if (m_cue && !m_loading) emit playsOnChosen(m_cue, value, name);
+    });
+
     m_headerForm = form;
 
     m_notes = new QPlainTextEdit(this);
@@ -1298,6 +1312,22 @@ Inspector::Inspector(QWidget *parent, Design design)
 
 Inspector::~Inspector() = default;
 
+// Sound / video cues only (what the router sends to another computer); shown
+// when there's a computer to pick or the cue already names one.
+void Inspector::refreshPlaysOn()
+{
+    if (!m_playsOnPick || !m_headerForm) return;
+    auto *cue = m_cue.data();
+    const bool output = cue && (video::VideoCue::audioOf(cue) || qobject_cast<video::VideoCue *>(cue));
+    const auto machines = (output && m_playsOnProvider) ? m_playsOnProvider() : QList<PlaysOnPicker::Machine>();
+    const bool show = output && (!machines.isEmpty() || !cue->playsOn().isEmpty());
+    if (show) {
+        m_playsOnPick->setMachines(machines);
+        m_playsOnPick->setValue(cue->playsOn(), cue->playsOnName());
+    }
+    m_headerForm->setRowVisible(m_playsOnPick, show);
+}
+
 // ── Width discipline ───────────────────────────────────────────────────
 // The Inspector's width belongs to the operator. Nothing inside it - a cue
 // name, a file name, a path, a port name, an error message - may change what
@@ -1559,6 +1589,7 @@ void Inspector::rebuild()
         m_continueMode->setCurrentIndex(0);
         m_linkCombo->clear();
         if (m_headerForm) m_headerForm->setRowVisible(m_linkCombo, false);
+        refreshPlaysOn();
         m_notes->clear();
         m_oscGroup->setVisible(false);
         m_audioGroup->setVisible(false);
@@ -1614,6 +1645,7 @@ void Inspector::rebuild()
     }
     m_linkCombo->setCurrentIndex(selectIdx);
     if (m_headerForm) m_headerForm->setRowVisible(m_linkCombo, mixCueCount > 0);
+    refreshPlaysOn();
 
     if (m_notes->toPlainText() != m_cue->notes())
         m_notes->setPlainText(m_cue->notes());

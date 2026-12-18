@@ -356,6 +356,7 @@ void MainWindow::updateCollabState()
 
 void MainWindow::refreshCollabPeople()
 {
+    if (m_inspector) m_inspector->refreshPlaysOn();   // who can be picked changed
     auto label = [this](const QUuid &id) { return collabCueLabel(id); };
     // The panel colours people by id: use the computer's id (as the name
     // chip and Edit History do), so one person is one colour everywhere.
