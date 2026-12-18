@@ -80,6 +80,9 @@ public:
     virtual bool open(const QString &path, QString *error = nullptr);
     virtual void close();
     virtual bool isOpen() const;
+    // The take was written by quewi 1.4.0 with a malformed fmt chunk (other apps
+    // may refuse it). Never repaired on open — see record::repairFmtChunk.
+    virtual bool needsFmtRepair() const;
     virtual QString wavPath() const;
     virtual QString sidecarPath() const;           // may not exist yet for a bare .wav
     virtual const TakeMeta &meta() const;          // markers, timecode, info, dropouts…

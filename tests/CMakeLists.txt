@@ -209,6 +209,10 @@ quewi_add_test(show_recorder   Qt6::Test quewi_record)
 # Phase 2: open a take, its stems' mix, peaks, undo, playback (no device),
 # the audio editor on a stem, exports; alsoPerChannelFiles at record time.
 quewi_add_test(recording_session Qt6::Test quewi_record)
+# quewi's own WAV reader (AudioFile reads PCM/float WAV without QAudioDecoder)
+# and the repair for 1.4.0 takes' malformed fmt chunk (they crashed Qt's
+# FFmpeg plugin when dropped onto quewi).
+quewi_add_test(wav_native Qt6::Test Qt6::Multimedia quewi_record)
 
 # The Record Show window (ui::RecorderWindow) over the show recorder: what it
 # puts in the settings, prefills, and shows when it can't record. Same

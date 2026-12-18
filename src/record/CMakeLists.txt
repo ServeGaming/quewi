@@ -9,6 +9,8 @@ add_library(quewi_record STATIC
     Mtc.cpp
     BwfFile.h
     BwfFile.cpp
+    FmtRepair.h
+    FmtRepair.cpp
     RecordingMeta.h
     RecordingMeta.cpp
     SpscRing.h

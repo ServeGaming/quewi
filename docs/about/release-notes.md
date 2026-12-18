@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+### New
+
 - **Show Recorder: names from the desk.** With a Yamaha DM7 or X32/M32
   connected in quewi Mix, the recorder fills its channel names from the
   console's own channel names. It only fills channels you haven't named.
@@ -12,6 +14,15 @@
   few seconds, the window tells you what to check: the desk's USB/Dante output
   patch, and on a Mac, microphone access for quewi. On a Mac where microphone
   access is turned off, Record now says so instead of recording silence.
+
+### Fixed
+
+- **Dropping a show recording made with quewi 1.4.0 onto quewi could crash
+  it.** 1.4.0 wrote a slightly wrong header into its recordings, and the media
+  decoder quewi used for audio files crashed on it. quewi now reads WAV files
+  itself, without the media decoder, so those recordings (and any other WAV)
+  load normally. A WAV quewi can't make sense of now says so instead of being
+  passed on.
 
 ## 1.4.0 (2026-12-18)
 
