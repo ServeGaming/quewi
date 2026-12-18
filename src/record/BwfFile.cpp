@@ -83,7 +83,10 @@ bool plausibleId(const char *p)
     return true;
 }
 
-const QByteArray kGuidTail = QByteArray::fromHex("000000001000800000aa00389b71");
+// KSDATAFORMAT_SUBTYPE_PCM / _IEEE_FLOAT = {0000000X-0000-0010-8000-00AA00389B71}:
+// the format tag (put32) and these 12 bytes. (It had two zero bytes too many —
+// a 50-byte fmt chunk with a GUID FFmpeg and other readers reject.)
+const QByteArray kGuidTail = QByteArray::fromHex("00001000800000aa00389b71");
 
 } // namespace
 
