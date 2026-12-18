@@ -207,6 +207,16 @@ quewi_add_test(record_formats  Qt6::Test quewi_record)
 quewi_add_test(record_timecode Qt6::Test quewi_record)
 quewi_add_test(show_recorder   Qt6::Test quewi_record)
 
+# The Record Show window (ui::RecorderWindow) over the show recorder: what it
+# puts in the settings, prefills, and shows when it can't record. Same
+# GoEngine trick.
+quewi_add_test(recorder_window Qt6::Test Qt6::Widgets quewi_ui quewi_record)
+target_sources(test_recorder_window PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/app/GoEngine.cpp
+    # The app's theme (QSS + fonts), for QUEWI_RENDER_DIR renders.
+    ${CMAKE_SOURCE_DIR}/resources/resources.qrc
+)
+
 # On Windows, Qt's DLLs need to be reachable via PATH at test runtime.
 if(WIN32)
     foreach(name ${_quewi_test_names})
