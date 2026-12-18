@@ -3,6 +3,7 @@
 #include "core/CartGrid.h"
 #include "core/CueList.h"
 #include "core/OutputRoles.h"
+#include "core/CollabShare.h"
 #include "core/PatchManager.h"
 #include "core/ScriptModel.h"
 #include "core/Workspace.h"
@@ -272,6 +273,13 @@ bool ShowFile::load(const QString &path, core::Workspace &workspace)
             const auto doc = QJsonDocument::fromJson(orq.value(0).toString().toUtf8());
             if (doc.isObject()) workspace.outputRoles()->fromJson(doc.object());
         }
+        // Which cue lists a host shares with guests (older files: all).
+        QSqlQuery csq(db);
+        if (csq.exec(QStringLiteral("SELECT value FROM meta WHERE key='collab_share_json'"))
+            && csq.next() && workspace.collabShare()) {
+            const auto doc = QJsonDocument::fromJson(csq.value(0).toString().toUtf8());
+            if (doc.isObject()) workspace.collabShare()->fromJson(doc.object());
+        }
 
         // Live-mixing model (channels, ensembles) from meta.
         QSqlQuery mxq(db);
@@ -403,6 +411,12 @@ bool ShowFile::save(const QString &path, const core::Workspace &workspace)
         if (auto *roles = workspace.outputRoles(); roles && !roles->isEmpty()) {
             const auto json = QJsonDocument(roles->toJson()).toJson(QJsonDocument::Compact);
             mq.bindValue(0, QStringLiteral("outputs_json"));
+            mq.bindValue(1, QString::fromUtf8(json));
+            mq.exec();
+        }
+        if (auto *share = workspace.collabShare(); share && !share->isEmpty()) {
+            const auto json = QJsonDocument(share->toJson()).toJson(QJsonDocument::Compact);
+            mq.bindValue(0, QStringLiteral("collab_share_json"));
             mq.bindValue(1, QString::fromUtf8(json));
             mq.exec();
         }

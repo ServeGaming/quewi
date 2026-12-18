@@ -26,6 +26,10 @@ struct HostState {
     bool         locked = false;    // Show Mode locked on the host → guests read-only
     bool         allowEdit = true;  // host's "Guests can edit"
     bool         allowGo = false;   // host's "Guests can GO"
+    // Part 3: a guest's GO fires the guest's OWN next cue (true, the default)
+    // or the host's (the 1.3.5 behaviour). Sent as "guestGo": "own" | "host";
+    // a host that doesn't send it (1.3.5) reads as false.
+    bool         guestGoOwn = true;
     bool         dirty = false;
     QString      path;              // the host's file path ("" = never saved)
     QJsonObject toJson() const;

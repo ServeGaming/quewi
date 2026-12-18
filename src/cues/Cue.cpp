@@ -23,6 +23,8 @@ QVariant Cue::field(const QString &key) const
     if (key == QLatin1String("armed"))        return m_armed;
     if (key == QLatin1String("color"))        return m_color;
     if (key == QLatin1String("linkedCueId"))  return QVariant::fromValue(m_linkedCueId);
+    if (key == QLatin1String("playsOn"))      return m_playsOn;
+    if (key == QLatin1String("playsOnName"))  return m_playsOnName;
     return {};
 }
 
@@ -37,6 +39,8 @@ void Cue::setField(const QString &key, const QVariant &value)
     else if (key == QLatin1String("armed"))        m_armed = value.toBool();
     else if (key == QLatin1String("color"))        m_color = value.value<QColor>();
     else if (key == QLatin1String("linkedCueId"))  m_linkedCueId = value.value<QUuid>();
+    else if (key == QLatin1String("playsOn"))      m_playsOn = value.toString().trimmed();
+    else if (key == QLatin1String("playsOnName"))  m_playsOnName = value.toString();
     else return;
     emitChanged();
 }
@@ -59,6 +63,10 @@ QJsonObject Cue::toPayload() const
         o.insert(QStringLiteral("linkedCueId"),
                  m_linkedCueId.toString(QUuid::WithoutBraces));
     }
+    if (!m_playsOn.isEmpty()) {
+        o.insert(QStringLiteral("playsOn"), m_playsOn);
+        if (!m_playsOnName.isEmpty()) o.insert(QStringLiteral("playsOnName"), m_playsOnName);
+    }
     return o;
 }
 
@@ -75,6 +83,8 @@ void Cue::fromPayload(const QJsonObject &payload)
     m_color = colName.isEmpty() ? QColor() : QColor(colName);
     const auto linked = payload.value(QStringLiteral("linkedCueId")).toString();
     m_linkedCueId = linked.isEmpty() ? core::CueId() : core::CueId(linked);
+    m_playsOn     = payload.value(QStringLiteral("playsOn")).toString();
+    m_playsOnName = m_playsOn.isEmpty() ? QString() : payload.value(QStringLiteral("playsOnName")).toString();
 }
 
 void Cue::emitChanged()

@@ -28,6 +28,7 @@
 #include "collab/Identity.h"
 #include "collab/Roles.h"
 #include "collab/WorkspaceJson.h"
+#include "core/CollabShare.h"
 #include "core/CueList.h"
 #include "core/OutputRoles.h"
 #include "core/UndoCommands.h"
@@ -1360,6 +1361,235 @@ private slots:
     }
 
     // ── abuse ───────────────────────────────────────────────────────────
+
+    // ── Part 3: guests GO their own cue ─────────────────────────────────
+
+    void guestGoNamesItsOwnCue()
+    {
+        Rig *a = joined(S("Alice"));
+        QSignalSpy go(m_host.get(), &CollabHost::goRequested);
+        QSignalSpy goCue(m_host.get(), &CollabHost::goCueRequested);
+        const QUuid list = L(*m_ws)->id();
+
+        HostState s = st(false, true, /*go*/ true);
+        m_host->setState(s);                      // guestGoOwn is the default
+        QTRY_VERIFY_WITH_TIMEOUT(a->g->canGo() && a->g->goFiresOwnCue(), 3000);
+        a->g->requestGo(idC, list);
+        QTRY_COMPARE_WITH_TIMEOUT(goCue.count(), 1, 3000);
+        QCOMPARE(goCue[0].at(0).toString(), S("Alice"));
+        QCOMPARE(goCue[0].at(1).toUuid(), idC);
+        QCOMPARE(goCue[0].at(2).toUuid(), list);
+        QCOMPARE(go.count(), 0);
+        // A guest that names no cue (a 1.3.5 guest): the host's standby.
+        a->g->requestGo();
+        QTRY_COMPARE_WITH_TIMEOUT(go.count(), 1, 3000);
+
+        // The host's old behaviour, chosen in the host dialog: even a named
+        // cue fires the host's standby, and the guest knows not to move.
+        s.guestGoOwn = false;
+        m_host->setState(s);
+        QTRY_VERIFY_WITH_TIMEOUT(!a->g->goFiresOwnCue(), 3000);
+        a->g->requestGo(idC, list);
+        QTRY_COMPARE_WITH_TIMEOUT(go.count(), 2, 3000);
+        QCOMPARE(goCue.count(), 1);
+
+        // GO not allowed: neither.
+        s.allowGo = false; s.guestGoOwn = true;
+        m_host->setState(s);
+        QTRY_VERIFY_WITH_TIMEOUT(!a->g->canGo(), 3000);
+        a->g->requestGo(idC, list);
+        QTest::qWait(200);
+        QCOMPARE(goCue.count(), 1);
+        QCOMPARE(go.count(), 2);
+    }
+
+    // ── Part 3: sharing only some lists ─────────────────────────────────
+
+    CueList *addSecretList(const QString &filePath = {})
+    {
+        auto list = std::make_unique<CueList>(S("Secret"));
+        list->insertCue(0, memo(S("S1"), 1));
+        if (!filePath.isEmpty()) {
+            auto a = std::make_unique<audio::AudioCue>();
+            a->setField(S("filePath"), filePath);
+            a->setField(S("name"), S("Secret sound"));
+            list->insertCue(1, std::move(a));
+        }
+        return m_ws->addCueList(std::move(list));
+    }
+    static bool hasList(Workspace *ws, const QString &name)
+    {
+        if (!ws) return false;
+        for (const auto &l : ws->cueLists()) if (l->name() == name) return true;
+        return false;
+    }
+
+    void unsharedListNeverReachesGuests()
+    {
+        auto *secret = addSecretList();
+        m_ws->collabShare()->setShared(secret->id(), false);
+        QVERIFY(!m_host->isListShared(secret->id()));
+        QVERIFY(m_host->isListShared(L(*m_ws)->id()));
+
+        Rig *a = joined(S("Alice"));
+        QCOMPARE(a->ws->cueLists().size(), size_t(1));
+        QVERIFY(!hasList(a->ws.get(), S("Secret")));
+        QVERIFY(!QJsonDocument(m_host->guestSnapshot()).toJson().contains("S1"));
+
+        // Host edits in the secret list never travel; edits in the shared one do.
+        editName(secret->cueAt(0), S("S1 renamed"));
+        editName(L(*m_ws)->cueAt(0), S("A renamed"));
+        QTRY_COMPARE_WITH_TIMEOUT(L(*a->ws)->cueAt(0)->name(), S("A renamed"), 3000);
+        QVERIFY(!hasList(a->ws.get(), S("Secret")));
+
+        // A guest renaming the shared list doesn't drop the secret one on the host.
+        L(*a->ws)->setName(S("Main (Alice)"));
+        QTRY_COMPARE_WITH_TIMEOUT(L(*m_ws)->name(), S("Main (Alice)"), 3000);
+        QVERIFY(hasList(m_ws.get(), S("Secret")));
+        QCOMPARE(m_ws->cueLists()[1]->cueAt(0)->name(), S("S1 renamed"));
+
+        // A hand-made edit aimed at the secret list is refused and resynced.
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code()));
+        QVERIFY(raw.waitFor(S("welcome")));
+        raw.send({ { S("op"), S("ops") },
+                   { S("ops"), QJsonArray{ QJsonObject{
+                         { S("op"), S("cueSet") }, { S("list"), secret->id().toString() },
+                         { S("id"), secret->cueAt(0)->id().toString() },
+                         { S("fields"), QJsonObject{ { S("name"), S("hacked") } } } } } } });
+        QVERIFY(raw.waitFor(S("resync")));
+        QCOMPARE(secret->cueAt(0)->name(), S("S1 renamed"));
+        // ...and a GO on a cue in it does nothing.
+        QSignalSpy goCue(m_host.get(), &CollabHost::goCueRequested);
+        m_host->setState(st(false, true, true));
+        raw.send({ { S("op"), S("go") }, { S("cue"), secret->cueAt(0)->id().toString() },
+                   { S("list"), secret->id().toString() } });
+        QTest::qWait(300);
+        QCOMPARE(goCue.count(), 0);
+    }
+
+    void unsharingLiveRemovesAndResharingRestores()
+    {
+        auto *secret = addSecretList();
+        Rig *a = joined(S("Alice"));
+        QVERIFY(hasList(a->ws.get(), S("Secret")));
+        QSignalSpy historyLines(a->g.get(), &CollabGuest::changesReceived);
+
+        m_ws->collabShare()->setShared(secret->id(), false);
+        QTRY_VERIFY_WITH_TIMEOUT(!hasList(a->ws.get(), S("Secret")), 3000);
+        QCOMPARE(a->ws->cueLists().size(), size_t(1));
+        QVERIFY(hasList(m_ws.get(), S("Secret")));               // the host keeps it
+
+        editName(secret->cueAt(0), S("while hidden"));
+        m_ws->collabShare()->setShared(secret->id(), true);
+        QTRY_VERIFY_WITH_TIMEOUT(hasList(a->ws.get(), S("Secret")), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(sameAsHost(a), 3000);           // cues and all, up to date
+        QCOMPARE(historyLines.count(), 0);                              // sharing isn't anyone's edit
+
+        // Nothing shared at all: guests see one empty placeholder list, and
+        // the host's lists are untouched by anything they do to it.
+        m_ws->collabShare()->setShared(secret->id(), false);
+        m_ws->collabShare()->setShared(L(*m_ws)->id(), false);
+        QTRY_VERIFY_WITH_TIMEOUT(a->ws->cueLists().size() == size_t(1)
+                                 && a->ws->cueLists()[0]->id() == CollabHost::placeholderListId(), 3000);
+        QCOMPARE(L(*a->ws)->cueCount(), 0);
+        a->ws->cueLists()[0]->insertCue(0, memo(S("into nothing"), 9));
+        QTRY_VERIFY_WITH_TIMEOUT(L(*a->ws)->cueCount() == 0, 5000);   // refused, resynced
+        QCOMPARE(m_ws->cueLists().size(), size_t(2));
+        m_ws->collabShare()->setShared(L(*m_ws)->id(), true);
+        QTRY_VERIFY_WITH_TIMEOUT(a->ws->cueLists().size() == size_t(1)
+                                 && a->ws->cueLists()[0]->id() == L(*m_ws)->id(), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(L(*a->ws)->cueCount(), 3, 3000);
+    }
+
+    void unsharedFilesAreNotServed()
+    {
+        QTemporaryDir dir;
+        const QString path = writeFile(dir, S("secret.wav"), QByteArray(1000, 's'));
+        auto *secret = addSecretList(path);
+        m_host->setWorkspace(m_ws.get());       // the file was in the show when hosting "started"
+        QVERIFY(m_host->canServe(path));
+        m_ws->collabShare()->setShared(secret->id(), false);
+        QVERIFY(!m_host->canServe(path));
+
+        Raw raw;
+        QVERIFY(raw.connectTo(m_host->port()));
+        raw.send(raw.hello(m_host->code()));
+        QVERIFY(raw.waitFor(S("welcome")));
+        raw.send({ { S("op"), S("fileReq") }, { S("path"), path } });
+        QVERIFY(raw.waitFor(S("fileMissing")));
+        QCOMPARE(chunks(raw), 0);
+
+        m_ws->collabShare()->setShared(secret->id(), true);
+        QVERIFY(m_host->canServe(path));
+    }
+
+    // ── Part 3: per-cue "plays on" ──────────────────────────────────────
+
+    void playsOnRoutesEachCue()
+    {
+        Rig *a = joined(S("Alice"));
+        Rig *b = joined(S("Bob"));
+        auto *one = addAudio(QString());
+        auto *two = addAudio(QString());
+        auto *three = addAudio(QString());
+        m_ws->outputRoles()->setRole(S("sound"), b->machine, S("Bob"));
+
+        one->setField(S("playsOn"), a->machine.toString());
+        one->setField(S("playsOnName"), S("Alice"));
+        two->setField(S("playsOn"), S("host"));
+        QVERIFY(m_host->route(one) == only(a->machine));        // its own choice beats the role
+        QVERIFY(m_host->route(two).isEmpty());                 // here, on the host
+        QVERIFY(m_host->route(three) == only(b->machine));      // by role
+        two->setField(S("playsOn"), m_hostMachine.toString());
+        QVERIFY(m_host->route(two).isEmpty());                 // the host by its id = here too
+
+        // A fade (or stop) on a cue goes where that cue plays.
+        auto fade = std::make_unique<cues::FadeCue>();
+        fade->setField(S("targetId"), QVariant::fromValue(one->id()));
+        auto *fp = fade.get();
+        L(*m_ws)->insertCue(0, std::move(fade));
+        QVERIFY(m_host->route(fp) == only(a->machine));
+
+        // Logic cues never move, whatever they say.
+        auto *memoCue = L(*m_ws)->cueAt(L(*m_ws)->cueCount() - 1);
+        memoCue->setField(S("playsOn"), a->machine.toString());
+        QVERIFY(m_host->route(memoCue).isEmpty());
+
+        // Alice has no role, but she plays cue one for us now: what she
+        // reports is listened to, and Panic reaches her.
+        QSignalSpy finished(m_host.get(), &CollabHost::remoteCueFinished);
+        a->g->reportFinished(one->id());
+        QTest::qWait(250);
+        QCOMPARE(finished.count(), 0);                          // not yet: nothing sent to her
+        QVERIFY(m_host->sendRun(a->machine, one->id()));
+        a->g->reportFinished(one->id());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 3000);
+        QSignalSpy tA(a->g.get(), &CollabGuest::transportRequested);
+        m_host->sendTransport(S("panic"));
+        QTRY_COMPARE_WITH_TIMEOUT(tA.count(), 1, 3000);
+    }
+
+    void playsOnAbsentMachineFallsBackToRole()
+    {
+        Rig *b = joined(S("Bob"));
+        auto *one = addAudio(QString());
+        m_ws->outputRoles()->setRole(S("sound"), b->machine, S("Bob"));
+        one->setField(S("number"), 7.0);
+        one->setField(S("playsOn"), QUuid::createUuid().toString());
+        one->setField(S("playsOnName"), S("Velvet Heron"));
+        QSignalSpy notice(m_host.get(), &CollabHost::notice);
+        QVERIFY(m_host->route(one) == only(b->machine));         // the role's machine
+        QCOMPARE(notice.count(), 1);
+        QVERIFY(notice[0].at(0).toString().contains(S("Velvet Heron")));
+        QVERIFY(notice[0].at(0).toString().contains(S("7")));
+        QVERIFY(m_host->route(one) == only(b->machine));
+        QCOMPARE(notice.count(), 1);                            // once per cue
+        // No role either: the host plays it.
+        m_ws->outputRoles()->setRole(S("sound"), QUuid());
+        QVERIFY(m_host->route(one).isEmpty());
+    }
 
     void oversizeFrameDropsGuest()
     {

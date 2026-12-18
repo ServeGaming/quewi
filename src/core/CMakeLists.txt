@@ -12,6 +12,8 @@ add_library(quewi_core STATIC
     Features.h
     OutputRoles.h
     OutputRoles.cpp
+    CollabShare.h
+    CollabShare.cpp
     EditHistory.h
     EditHistory.cpp
     OpsText.h

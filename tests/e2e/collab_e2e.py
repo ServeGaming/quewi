@@ -244,7 +244,10 @@ def main():
     got = wait_for(cached, "file in guest cache", timeout=20)
     check(f"guest fetched the audio file from the host ({got})", got)
 
-    # GO from a guest fires the host's standby cue (host allows guest GO).
+    # GO from a guest fires the host's standby cue (host allows guest GO, and
+    # is set to "the host's next cue" — the default since Part 3 is the
+    # guest's own next cue; tests/e2e/collab_part3.py covers that).
+    host.send("/quewi/test/guestGoMode", 0)
     host.send("/quewi/cue/select", 6.0)
     time.sleep(0.5)
     a.send("/quewi/go")
@@ -253,6 +256,7 @@ def main():
         return v and any(abs(c.get("number", 0) - 6.0) < 1e-6 for c in json.loads(v[0]))
     check("a guest's GO plays the cue on the host", wait_for(host_playing, "host playing after guest GO"))
     host.send("/quewi/panic")
+    host.send("/quewi/test/guestGoMode", 1)
 
     # ── Shared outputs (docs/dev/collaboration.md, Part 2) ──────────────────
     # Sound is given to guest A: a GO on the host plays the track on A, not on

@@ -57,6 +57,14 @@ public:
     // the only place that owns both the GoEngine and the console link.
     core::CueId linkedCueId() const { return m_linkedCueId; }
 
+    // Shared shows: where this cue plays (docs/dev/collaboration.md, Part 3).
+    // "" = by role (the default), "host" = the host computer, or a machine id
+    // ("{uuid}") — with that machine's last-known name beside it so the show
+    // can say who it was when it reopens. Fields "playsOn" / "playsOnName";
+    // saved only when set.
+    QString playsOn() const       { return m_playsOn; }
+    QString playsOnName() const   { return m_playsOnName; }
+
     // Generic accessor — returns invalid QVariant for unknown fields.
     virtual QVariant field(const QString &key) const;
     // Generic mutator — silently ignores unknown fields. Emits changed().
@@ -88,6 +96,8 @@ private:
     bool         m_armed = true;
     QColor       m_color;        // invalid by default → no tint
     core::CueId  m_linkedCueId;  // null by default → no cross-list link
+    QString      m_playsOn;      // "" = by role
+    QString      m_playsOnName;
 };
 
 } // namespace quewi::cues

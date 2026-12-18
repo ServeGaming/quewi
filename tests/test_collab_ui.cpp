@@ -27,6 +27,8 @@
 #include "ui/HistoryPanel.h"
 #include "ui/NameChip.h"
 #include "ui/RolesEditor.h"
+#include "ui/PlaysOnPicker.h"
+#include "ui/ShareListsEditor.h"
 #include "ui/Theme.h"
 
 using namespace quewi;
@@ -1027,6 +1029,87 @@ private slots:
         QVERIFY(block->isHidden());
     }
 
+    // ── Part 3 ──────────────────────────────────────────────────────────
+
+    void shareListsTicksEmitOnlyForTheUser()
+    {
+        ui::ShareListsEditor ed;
+        const QUuid main = QUuid::createUuid(), board = QUuid::createUuid(), mix = QUuid::createUuid();
+        QSignalSpy spy(&ed, &ui::ShareListsEditor::sharedChanged);
+        ed.setLists({ { main, QStringLiteral("Main"), QStringLiteral("normal"), true },
+                      { board, QStringLiteral("SFX"), QStringLiteral("soundboard"), true },
+                      { mix, QStringLiteral("DCAs"), QStringLiteral("mix"), false } });
+        QCOMPARE(spy.count(), 0);
+        auto *list = child<QListWidget>(ed, "collabShareList");
+        QCOMPARE(list->count(), 3);
+        QVERIFY(list->item(1)->text().contains(QStringLiteral("Soundboard")));
+        QVERIFY(list->item(2)->text().contains(QStringLiteral("Mix (DCA)")));
+        QCOMPARE(list->item(2)->checkState(), Qt::Unchecked);
+        QCOMPARE(ed.sharedCount(), 2);
+        QVERIFY(child<QLabel>(ed, "collabShareNote")->text().contains(QStringLiteral("2 of 3")));
+        list->item(0)->setCheckState(Qt::Unchecked);            // the user unticks Main
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy[0].at(0).toUuid(), main);
+        QCOMPARE(spy[0].at(1).toBool(), false);
+        QCOMPARE(ed.lists().at(0).shared, false);
+    }
+
+    void playsOnPickerChoices()
+    {
+        ui::PlaysOnPicker pick;
+        const QString sam = QUuid::createUuid().toString(), gone = QUuid::createUuid().toString();
+        pick.setMachines({ { sam, QStringLiteral("Sam"), true } });
+        QSignalSpy spy(&pick, &ui::PlaysOnPicker::valueChosen);
+        QCOMPARE(pick.currentText(), QStringLiteral("Default (by role)"));
+        pick.setValue(QStringLiteral("host"), {});
+        QCOMPARE(pick.currentText(), QStringLiteral("This computer (the host)"));
+        pick.setValue(sam, QStringLiteral("Sam"));
+        QCOMPARE(pick.currentText(), QStringLiteral("Sam"));
+        // A machine the show remembers but that isn't here stays, marked.
+        pick.setValue(gone, QStringLiteral("Velvet Heron"));
+        QCOMPARE(pick.currentText(), QStringLiteral("Velvet Heron (not here)"));
+        QCOMPARE(spy.count(), 0);                                // only the user's picks emit
+        // The user picks Sam.
+        int samRow = -1;
+        for (int i = 0; i < pick.count(); ++i) if (pick.itemText(i) == QStringLiteral("Sam")) samRow = i;
+        QVERIFY(samRow > 0);
+        emit pick.activated(samRow);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy[0].at(0).toString(), sam);
+        QCOMPARE(spy[0].at(1).toString(), QStringLiteral("Sam"));
+        QCOMPARE(ui::PlaysOnPicker::label({}, {}), QStringLiteral("Default (by role)"));
+    }
+
+    void hostDialogGuestGoAndShareSection()
+    {
+        ui::CollabDialog host(ui::CollabDialog::Mode::Host);
+        QVERIFY(host.shareEditor());
+        QVERIFY(host.isAncestorOf(host.shareEditor()));
+        QCOMPARE(child<QLabel>(host, "collabShareCaption")->text(), QStringLiteral("SHARED WITH GUESTS"));
+        auto *mode = child<QComboBox>(host, "collabGuestGo");
+        QVERIFY(!mode->isEnabled());                             // only with "Guests can GO"
+        host.setAllowGo(true);
+        QVERIFY(mode->isEnabled());
+        QVERIFY(host.guestGoOwn());
+        QSignalSpy spy(&host, &ui::CollabDialog::guestGoOwnChanged);
+        host.setGuestGoOwn(false);
+        QCOMPARE(spy.count(), 0);
+        QVERIFY(!host.guestGoOwn());
+        emit mode->activated(0);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy[0].at(0).toBool(), true);
+
+        ui::CollabDialog join(ui::CollabDialog::Mode::Join);
+        QVERIFY(!join.shareEditor());
+
+        ui::CollabPanel panel;
+        QVERIFY(panel.shareEditor());
+        auto *block = child<QWidget>(panel, "collabShareBlock");
+        QVERIFY(block->isHidden());
+        panel.setShareVisible(true);
+        QVERIFY(!block->isHidden());
+    }
+
     // QUEWI_RENDER_DIR=<folder>: write PNGs of the widgets with the app's
     // theme, to check the look.
     void renderForLooking()
@@ -1133,6 +1216,28 @@ private slots:
             QCoreApplication::processEvents();
             QVERIFY(combo->view()->window()->grab().save(QDir(dir).filePath(QStringLiteral("roles-menu.png"))));
             combo->hidePopup();
+        }
+        {
+            // Part 3: the guest GO choice and the "Shared with guests" ticks.
+            ui::CollabDialog dlg(ui::CollabDialog::Mode::Host);
+            dlg.rolesEditor()->setMachines(crew());
+            dlg.setAllowGo(true);
+            dlg.shareEditor()->setLists({
+                { QUuid::createUuid(), QStringLiteral("Act 1"), QStringLiteral("normal"), true },
+                { QUuid::createUuid(), QStringLiteral("Act 2 — the long name for the second act"), QStringLiteral("normal"), true },
+                { QUuid::createUuid(), QStringLiteral("SFX board"), QStringLiteral("soundboard"), true },
+                { QUuid::createUuid(), QStringLiteral("DCAs"), QStringLiteral("mix"), false },
+                { QUuid::createUuid(), QStringLiteral("Band"), QStringLiteral("normal"), false } });
+            dlg.setCode(QStringLiteral("482913"));
+            dlg.setAddressLine(QStringLiteral("Brave Otter · 192.168.1.20 · port 53560"));
+            dlg.setRunning(true);
+            save(dlg, "host-share.png");
+            qInfo("host dialog with sharing: %d x %d", dlg.width(), dlg.height());
+            ui::PlaysOnPicker pick;
+            pick.setMachines({ { QUuid::createUuid().toString(), QStringLiteral("Velvet Heron"), true },
+                               { QUuid::createUuid().toString(), QStringLiteral("Jolly Newt"), false } });
+            pick.resize(220, pick.sizeHint().height());
+            save(pick, "plays-on-picker.png");
         }
         {
             QWidget card;

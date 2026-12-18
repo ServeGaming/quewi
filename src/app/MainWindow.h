@@ -9,6 +9,7 @@
 #include <QPointer>
 #include "core/LightingDesk.h"
 #include "ui/ShowSnapshot.h"
+#include "ui/PlaysOnPicker.h"
 #include <QHash>
 #include <QSet>
 #include <QString>
@@ -338,6 +339,22 @@ private:
     bool m_collabReadOnly = false;     // a guest whose host says read-only
     bool m_collabAllowEdit = true;     // host's toggles
     bool m_collabAllowGo = false;
+    // Part 3 (MainWindowCollab3.cpp): a guest's GO fires the guest's own
+    // next cue (true) or the host's (false, the 1.3.5 behaviour). Remembered
+    // on this computer (QSettings collab/guestGoOwn).
+    bool m_collabGuestGoOwn = true;
+    // A guest's GO on `cue` (its standby in `list`; `visible` = the list on
+    // screen): sends it to the host and moves this guest's playhead.
+    void collabGuestGo(cues::Cue *cue, core::CueList *list, bool visible);
+    // The host fires a guest's cue: not the host's playhead.
+    void collabFireGuestCue(const QString &byName, const QUuid &cue, const QUuid &list);
+    // Lists shared with guests: the host dialog's and the panel's checklist.
+    void refreshShareLists();
+    void wireShareLists();
+    // "Plays on" choices for the cue list's menu and the PlaysOnPicker.
+    QList<ui::PlaysOnPicker::Machine> playsOnMachines() const;
+    void applyPlaysOn(const QList<cues::Cue *> &cues, const QString &value, const QString &name);
+    void registerCollabPart3TestHooks();
     QSet<QUuid> m_hostPlaying;         // guest: what the host says is playing
     // Recording lighting triggers from the desk while a cue plays for real,
     // for remotes: /quewi/cue/<n>/triggers/record start|stop|keep|discard.

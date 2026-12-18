@@ -38,6 +38,7 @@ public:
         ColumnPort,        // OSC cues
         ColumnFile,        // audio / video cues
         ColumnLevel,       // live VU bar for running audio cues
+        ColumnPlaysOn,     // shared shows: where the cue plays (Part 3)
         ColumnCount,
     };
 

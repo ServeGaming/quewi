@@ -31,7 +31,12 @@ for someone working from home.
      only look.
    - **Guests can GO** is off by default. When it's on, guests can press
      GO and Panic, and it happens on the host.
-4. Close the dialog if you like. Hosting carries on.
+   - **A guest's GO fires** chooses which cue a guest's GO plays:
+     **their own next cue** (the default: the cue standing by on the
+     guest's screen) or **the host's next cue**.
+4. Under **Shared with guests**, untick any list guests shouldn't see (see
+   [Sharing only some lists](#sharing-only-some-lists)).
+5. Close the dialog if you like. Hosting carries on.
 
 The **Collaboration** panel shows who is connected and which cue each
 person is on. To stop, press **Stop hosting** in the panel, or use
@@ -90,6 +95,43 @@ The choice is saved in the show file. For example, one laptop on the sound
 system can play the tracks while another on the projector plays the video,
 both from the same show.
 
+### Choosing where one cue plays
+
+A single cue can play somewhere other than its role. Right-click one or more
+cues in the cue list and choose **Plays on**:
+
+- **Default (by role)**: where the cue's role says (the normal setting).
+- **This computer (the host)**: always on the host.
+- A computer by name: always on that computer.
+
+To see the choice for every cue, turn on the **Plays on** column
+(**Preferences → Cue List → Visible columns**). The choice is saved with the
+cue, and Undo undoes it.
+
+If the chosen computer isn't connected when the cue fires, the cue plays by
+its role instead (or on the host), and the host says so in the status line.
+Fades and stops aimed at the cue follow it to wherever it plays.
+
+---
+
+## Sharing only some lists
+
+By default, guests see every cue list, soundboard, mix (DCA) list and matrix
+list in the show. To keep one to the host, untick it under **Shared with
+guests** in **Tools → Host this show…**, or in the Collaboration panel while
+you're hosting.
+
+- An unshared list disappears from every guest at once. It comes back,
+  up to date, when you tick it again.
+- Guests can't see, edit or GO cues in an unshared list, and the host doesn't
+  send them its audio files.
+- New lists are shared. Which lists are shared is saved in the show.
+- If you untick everything, guests see one empty list called *Nothing
+  shared*.
+
+The soundboard grid layout and the mix channels themselves are still shared
+even when those lists are unticked.
+
 ---
 
 ## Edit History
@@ -114,7 +156,12 @@ It covers the current session only. It isn't saved in the show.
 - The panel shows what's standing by and what's playing on the host. Cues
   that are playing on the host are tinted in the cue list.
 - **GO** on a guest is sent to the host if the host allows guests to GO.
-  Otherwise you'll see *Only the host can GO*.
+  Otherwise you'll see *Only the host can GO*. GO plays the cue standing by
+  on **your** screen (select any cue to stand it by), and your playhead moves
+  on to the next one. The host's playhead stays where it is. A list's own GO
+  button works the same way for that list. If the host chose **the host's
+  next cue**, your GO plays the host's standby cue instead. Panic always
+  stops everything.
 - **Save** on a guest saves the show on the host. If the show has never
   been saved, the host has to save it first.
 - **Save As** on a guest saves a copy on your own computer.

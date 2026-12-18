@@ -5,6 +5,7 @@
 #include <QUuid>
 
 #include <functional>
+#include <optional>
 
 namespace quewi::core { class Workspace; }
 namespace quewi::cues { class Cue; }
@@ -46,7 +47,20 @@ QString roleForCue(const cues::Cue *cue);
 //    route one by one when they fire. Mix cues' console action isn't routed
 //    (MainWindow runs it), so they stay here as well.
 // A null machine in the result means this computer runs that part itself.
+//
+// Part 3 — per-cue "plays on": `override` (optional) is asked about the cue
+// whose output it is (the cue itself, or a targeting cue's TARGET). nullopt =
+// no choice of its own, use the roles; a null QUuid = the host; else that
+// machine (all of the cue, picture and sound). It is asked only for cue types
+// the roles would route.
+using PlaysOnOverride = std::function<std::optional<QUuid>(const cues::Cue *)>;
 QList<RouteDest> routeCue(const core::Workspace *ws, const cues::Cue *cue,
-                          const std::function<QUuid(const QString &role)> &machineFor);
+                          const std::function<QUuid(const QString &role)> &machineFor,
+                          const PlaysOnOverride &override = {});
+
+// A cue's "playsOn" field: "" (or anything unreadable) = nullopt (by role),
+// "host" = a null QUuid (the host), "{uuid}" = that machine.
+std::optional<QUuid> parsePlaysOn(const QString &value);
+inline constexpr char kPlaysOnHost[] = "host";
 
 } // namespace quewi::collab

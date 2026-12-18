@@ -301,6 +301,13 @@ QVariant CueListModel::data(const QModelIndex &index, int role) const
             int back  = v.lastIndexOf(QLatin1Char('\\'));
             return v.mid(std::max(slash, back) + 1);
         }
+        case ColumnPlaysOn: {
+            // "" = by role (shown as a dash, like other unset columns).
+            const QString v = cue->playsOn();
+            if (v.isEmpty()) return QStringLiteral("—");
+            if (v == QLatin1String("host")) return tr("Host");
+            return cue->playsOnName().isEmpty() ? tr("Another computer") : cue->playsOnName();
+        }
         default:              return {};
         }
     }
@@ -423,6 +430,7 @@ QString CueListModel::columnLabel(int section)
     case ColumnPort:     return tr("Port");
     case ColumnFile:     return tr("File");
     case ColumnLevel:    return tr("Level");
+    case ColumnPlaysOn:  return tr("Plays on");
     default:             return {};
     }
 }
@@ -440,6 +448,7 @@ QString CueListModel::columnSettingsKey(int section)
     case ColumnPort:    return QStringLiteral("port");
     case ColumnFile:    return QStringLiteral("file");
     case ColumnLevel:   return QStringLiteral("level");
+    case ColumnPlaysOn: return QStringLiteral("playsOn");
     default:            return {};
     }
 }

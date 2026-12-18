@@ -16,6 +16,7 @@ QJsonObject HostState::toJson() const
         { QStringLiteral("locked"),    locked },
         { QStringLiteral("allowEdit"), allowEdit },
         { QStringLiteral("allowGo"),   allowGo },
+        { QStringLiteral("guestGo"),   guestGoOwn ? QStringLiteral("own") : QStringLiteral("host") },
         { QStringLiteral("dirty"),     dirty },
         { QStringLiteral("path"),      path },
     };
@@ -32,6 +33,7 @@ HostState HostState::fromJson(const QJsonObject &o)
     s.locked    = o.value(QStringLiteral("locked")).toBool(false);
     s.allowEdit = o.value(QStringLiteral("allowEdit")).toBool(true);
     s.allowGo   = o.value(QStringLiteral("allowGo")).toBool(false);
+    s.guestGoOwn = o.value(QStringLiteral("guestGo")).toString() == QLatin1String("own");
     s.dirty     = o.value(QStringLiteral("dirty")).toBool(false);
     s.path      = o.value(QStringLiteral("path")).toString();
     return s;

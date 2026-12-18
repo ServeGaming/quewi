@@ -248,3 +248,120 @@ any computer I want to be able to see in a view mode … toggled in view."
 - Tests: `test_collab_net` (identity, history feed, roles, absent machine, split
   video, guests can't run), `test_collab_mirror` (outputs section, show file,
   Identity), `test_edit_history`, `test_go_remote`, e2e roles block.
+
+# Part 3 (2026-12-18): guests GO their own cue, shared lists, per-cue "plays on"
+
+Asked for after the first Windows host → MacBook guest test: a guest could only
+fire the host's next cue; every list was shared; a cue could only go where its
+role went.
+
+## Guests GO their own next cue
+
+- A guest's GO (main GO, or a per-list GO button) sends
+  `go {cue, list}`: the cue standing by **on the guest** (its own playhead in
+  that list, `m_listStandby` included). The host checks the guest may GO and
+  that the list is shared, then emits `CollabHost::goCueRequested(byName, cue,
+  list)`; `MainWindow::collabFireGuestCue` fires exactly that cue through
+  `GoEngine::fire` (routing, pre-wait, continue/follow as usual). The host's
+  own playhead does not move. The guest moves its own playhead on
+  (`GoEngine::standbyAfter`, or a Goto's target) the moment it sends.
+- Host setting, in the host dialog under "Guests can GO": **A guest's GO
+  fires: their own next cue** (default) **/ the host's next cue** (the 1.3.5
+  behaviour: `go` → the host's standby, the guest's playhead stays put).
+  Stored in QSettings `collab/guestGoOwn` (per computer, not per show) and
+  sent to guests as `state.guestGo: "own" | "host"`. Env
+  `QUEWI_COLLAB_GUEST_GO=host|own` overrides it at start (tests).
+- Panic stays global: its own `panic` message, unchanged.
+- Code: `CollabGuest::requestGo(cue, list)`, `CollabGuest::goFiresOwnCue()`,
+  `HostState::guestGoOwn`, `MainWindow::collabGuestGo` (MainWindowCollab3.cpp),
+  the joined branches at the top of `onGoRequested` / `onListGoRequested`.
+
+## Sharing only some lists
+
+- `core::CollabShare` (`Workspace::collabShare()`): the set of lists the host
+  does NOT share (empty = everything shared, the default; new lists are
+  shared). Saved in the show meta `collab_share_json` (`{"unshared":[ids]}`,
+  only when something is unshared). Not a synced section: guests never see it.
+- All filtering is on the host (`CollabHost`):
+  - the snapshot (`welcome`, `resync`) is `guestSnapshot()`: the show minus
+    unshared lists;
+  - outgoing ops (`filterOutgoing`): cue ops in unshared lists dropped, the
+    `lists` op lists only shared lists;
+  - incoming ops (`filterIncoming`): cue ops aimed at an unshared list are
+    dropped (the guest gets a notice and a resync); a guest's `lists` op has
+    the host's unshared lists put back at their host positions so applying it
+    never removes them;
+  - files: `canServe` also needs the path to be used by a cue in a shared list;
+  - GO: `go {cue, list}` on an unshared list is refused with a notice.
+- Changing the selection live (`onShareChanged`): flush what's queued (filtered
+  by what guests had), then broadcast one `ops` batch with `share: true`: a
+  `lists` op with the new shared lists, plus a `cueInsert` for every cue of each
+  newly shared list. New guests ignore `share: true` batches in Edit History.
+- Nothing shared at all: guests get one empty placeholder list,
+  id `{6b1f0a52-3c1e-4f7e-9b0d-5a8e2c4d1f00}`, "Nothing shared" (a guest can't
+  have zero lists). Edits to it are refused.
+- UI: `ui::ShareListsEditor` (a checkable list, "Name · Kind": Cue list /
+  Soundboard / Mix (DCA) / Matrix) under **SHARED WITH GUESTS** in the host
+  dialog and in the Collaboration panel (host only). `MainWindow::refreshShareLists`
+  / `wireShareLists`.
+- Known limits: the cart (soundboard grid) and mix (channels / ensembles)
+  sections still sync whole even if a soundboard or mix list is unshared;
+  `state.standby` / `state.playing` can name a hidden cue (guests just can't
+  show it); presence is unaffected.
+
+## Per-cue "plays on"
+
+- Cue fields `playsOn` (`""` = by role, `"host"` = the host, or a machine id
+  `{uuid}`) and `playsOnName` (last-known name, for showing when that computer
+  isn't here). Base `Cue` fields, so they sync, undo, save, and work through
+  `/quewi/cue/N/set/playsOn`. Only in the payload when set (older quewis read
+  the same payload; a 1.3.5 copy drops them).
+- Routing: `collab::routeCue(ws, cue, machineFor, override)` asks the override
+  first for output cues (audio, video, image, text, osc, midi, msc, light,
+  light-fade; a targeting cue asks about its target). `CollabHost::route`'s
+  override: `"host"` or the host's own id → here; a connected guest → that
+  guest; anyone else → falls back to the role (then the host), with a notice
+  once per cue: "<cue> is set to play on <name>, who isn't here — playing it
+  by role instead". Logic cues (memo, wait, group, goto, ...) never move.
+- A guest that plays a cue through plays-on without having a role is marked
+  `runsForUs`: its `playing` / `cueEvent` reports are listened to and Panic /
+  Fade All / Pause / Resume reach it.
+- UI (the Inspector is being redesigned, so not there yet): cue list
+  right-click **Plays on ▸** (Default (by role) / This computer (the host) /
+  each computer; applies to every selected output cue as one undo step), and
+  an optional cue-list column **Plays on** (Preferences → Cue List → Visible
+  columns). `ui::PlaysOnPicker` is a self-contained combo for the Inspector:
+
+  ```cpp
+  // in the Inspector's common section (MainWindow passes the machines in)
+  auto *pick = new ui::PlaysOnPicker(this);
+  pick->setMachines(mainWindow->playsOnMachines());   // refresh when people change
+  pick->setValue(cue->playsOn(), cue->playsOnName()); // on cue change; emits nothing
+  connect(pick, &ui::PlaysOnPicker::valueChosen, this,
+          [=](const QString &value, const QString &name) {
+      mainWindow->applyPlaysOn({cue}, value, name);    // one undo step, both fields
+  });
+  ```
+
+## Part 3 as built (protocol + compatibility)
+
+- Protocol version stays 1; everything is additive.
+  - Guest → host: `go` gains optional `cue` and `list` (ids).
+  - Host → guest: `state` gains `guestGo: "own" | "host"`; `ops` may carry
+    `share: true`.
+  - Cue payloads may carry `playsOn` / `playsOnName`.
+- New guest + 1.3.5 host: no `guestGo` in the state → treated as "host"; the
+  guest sends a plain GO and doesn't move its playhead (old behaviour).
+- 1.3.5 guest + new host: its `go` has no cue → the host's standby fires;
+  sharing works (it's all host-side), but a 1.3.5 guest lists share changes
+  in its Edit History; a 1.3.5 guest sent `run` via plays-on plays it.
+- Per-cue plays-on needs a new host (a 1.3.5 host ignores the fields).
+- Tests: `test_collab_net` (guestGoNamesItsOwnCue, unsharedListNeverReachesGuests,
+  unsharingLiveRemovesAndResharingRestores, unsharedFilesAreNotServed,
+  playsOnRoutesEachCue, playsOnAbsentMachineFallsBackToRole),
+  `test_collab_mirror` (show file round-trip of the share set and plays-on,
+  plays-on as a cueSet, parsePlaysOn, HostState guestGo), `test_collab_ui`
+  (share editor, PlaysOnPicker, host dialog / panel), e2e
+  `tests/e2e/collab_part3.py` (OSC 53681-53684, collab port 53690; test hooks
+  `/quewi/test/guestGoMode i`, `/quewi/test/share s i`, `/quewi/test/showList s`,
+  `/quewi/test/playsOn f s`, `/quewi/test/collabState`).

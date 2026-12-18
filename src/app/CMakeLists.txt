@@ -5,6 +5,7 @@ set(QUEWI_APP_SOURCES
     MainWindowOscV5.cpp
     MainWindowMatrix.cpp
     MainWindowCollab.cpp
+    MainWindowCollab3.cpp
     MainWindowQLab.cpp
     MainWindowPeople.cpp
     MainWindowShowRecord.cpp

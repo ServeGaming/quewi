@@ -97,6 +97,13 @@ public:
 
     void setMyCue(const QUuid &cue);    // presence
     void requestGo();
+    // Part 3: GO on this guest's own standby — the host fires exactly this
+    // cue (if the host's "Guests' GO" is "their own next cue"; a host set to
+    // "the host's next cue", or a 1.3.5 host, fires its own standby instead).
+    void requestGo(const QUuid &cue, const QUuid &list);
+    // The host fires the guest's own cue (state().guestGoOwn): the guest
+    // moves its own playhead after a GO, as a local GO would.
+    bool goFiresOwnCue() const { return m_joined && m_state.guestGoOwn; }
     void requestPanic();
     void requestSave();
 

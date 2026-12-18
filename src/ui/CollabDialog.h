@@ -7,6 +7,7 @@
 #include <QVector>
 
 class QCheckBox;
+class QComboBox;
 class QEvent;
 class QLabel;
 class QLineEdit;
@@ -18,6 +19,7 @@ class QWidget;
 namespace quewi::ui {
 
 class RolesEditor;
+class ShareListsEditor;
 
 // Host this show… / Join a show… — one dialog, two modes. It knows nothing
 // about the network: the caller pushes plain data in through the setters and
@@ -57,6 +59,12 @@ public:
     // "WHO PLAYS WHAT": feed it the machines and the show's assignments, and
     // act on its assignmentChanged. Null in Join mode.
     RolesEditor *rolesEditor() const { return m_roles; }
+    // "Guests' GO fires: their own next cue / the host's next cue" (Part 3).
+    // Setting it does not emit guestGoOwnChanged.
+    void setGuestGoOwn(bool own);
+    bool guestGoOwn() const;
+    // "SHARED WITH GUESTS": which lists guests get. Null in Join mode.
+    ShareListsEditor *shareEditor() const { return m_share; }
 
     // ── Join mode ────────────────────────────────────────────────────
     void setMyName(const QString &name);
@@ -77,6 +85,7 @@ signals:
     void stopRequested();
     void allowEditChanged(bool on);
     void allowGoChanged(bool on);
+    void guestGoOwnChanged(bool own);
     // port 0 = the default port. code is always exactly 6 digits, name and
     // address are trimmed and never empty.
     void joinRequested(const QString &address, quint16 port,
@@ -108,6 +117,8 @@ private:
     QCheckBox   *m_allowEdit = nullptr;
     QCheckBox   *m_allowGo = nullptr;
     RolesEditor *m_roles = nullptr;
+    QComboBox   *m_guestGo = nullptr;
+    ShareListsEditor *m_share = nullptr;
     QLabel      *m_peopleHeader = nullptr;
     QListWidget *m_people = nullptr;
     QLabel      *m_peopleEmpty = nullptr;

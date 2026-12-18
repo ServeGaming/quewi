@@ -2,9 +2,11 @@
 
 #include "ui/CollabPanel.h"
 #include "ui/RolesEditor.h"
+#include "ui/ShareListsEditor.h"
 #include "ui/Theme.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -239,6 +241,24 @@ void CollabDialog::buildHost()
     checks->addWidget(m_allowGo);
     checks->addStretch(1);
     toggles->addLayout(checks);
+    // Which cue a guest's GO fires (Part 3): the one standing by on the
+    // guest (each operator runs their own place in the show) or the host's.
+    auto *goRow = new QHBoxLayout;
+    goRow->setSpacing(8);
+    auto *goLabel = new QLabel(tr("A guest's GO fires"), this);
+    goLabel->setStyleSheet(QStringLiteral("color:%1;").arg(tk.ink60.name()));
+    goRow->addWidget(goLabel);
+    m_guestGo = new QComboBox(this);
+    m_guestGo->setObjectName(QStringLiteral("collabGuestGo"));
+    m_guestGo->addItem(tr("their own next cue"), true);
+    m_guestGo->addItem(tr("the host's next cue"), false);
+    m_guestGo->setToolTip(tr("Their own next cue: the cue standing by (or selected) on the guest "
+                             "plays here, and only the guest's playhead moves.\n"
+                             "The host's next cue: every GO fires what's standing by on this computer."));
+    goRow->addWidget(m_guestGo);
+    goRow->addStretch(1);
+    toggles->addLayout(goRow);
+    m_guestGo->setEnabled(false);
     auto *goHint = quiet(tr("GO and Panic from a guest run here, on this computer. "
                             "Locking Show Mode makes every guest read-only."), this);
     goHint->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(tk.ink40.name()));
@@ -247,6 +267,21 @@ void CollabDialog::buildHost()
 
     connect(m_allowEdit, &QCheckBox::toggled, this, &CollabDialog::allowEditChanged);
     connect(m_allowGo, &QCheckBox::toggled, this, &CollabDialog::allowGoChanged);
+    connect(m_allowGo, &QCheckBox::toggled, m_guestGo, &QWidget::setEnabled);
+    connect(m_guestGo, &QComboBox::activated, this, [this](int i) {
+        emit guestGoOwnChanged(m_guestGo->itemData(i).toBool());
+    });
+
+    // Which lists guests get (Part 3). Usable before and during hosting.
+    auto *shareBox = new QVBoxLayout;
+    shareBox->setSpacing(6);
+    auto *shareCaption = caption(tr("SHARED WITH GUESTS"), this);
+    shareCaption->setObjectName(QStringLiteral("collabShareCaption"));
+    shareBox->addWidget(shareCaption);
+    m_share = new ShareListsEditor(this);
+    shareBox->addWidget(m_share);
+    root->addSpacing(2);
+    root->addLayout(shareBox);
 
     // Which computer plays the sound, the picture, the lighting. Usable
     // before and during hosting, like the toggles.
@@ -363,7 +398,17 @@ void CollabDialog::setAllowGo(bool on)
     if (!m_allowGo) return;
     const QSignalBlocker block(m_allowGo);
     m_allowGo->setChecked(on);
+    if (m_guestGo) m_guestGo->setEnabled(on);
 }
+
+void CollabDialog::setGuestGoOwn(bool own)
+{
+    if (!m_guestGo) return;
+    const QSignalBlocker block(m_guestGo);
+    m_guestGo->setCurrentIndex(own ? 0 : 1);
+}
+
+bool CollabDialog::guestGoOwn() const { return !m_guestGo || m_guestGo->currentIndex() == 0; }
 
 bool CollabDialog::allowEdit() const { return m_allowEdit && m_allowEdit->isChecked(); }
 bool CollabDialog::allowGo() const { return m_allowGo && m_allowGo->isChecked(); }

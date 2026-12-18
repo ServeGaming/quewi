@@ -93,12 +93,28 @@ public:
     // Files a guest may be sent (see docs/dev/collaboration.md, Security).
     bool canServe(const QString &path) const;
 
+    // ── Sharing only some lists (Part 3) ──
+    // The workspace's CollabShare says which cue lists guests get. Unshared
+    // lists are never in a snapshot or an op, guests' edits to them are
+    // dropped (and the guest resynced), and their files aren't served.
+    // Changing the selection live adds / removes the lists on every guest.
+    bool isListShared(const QUuid &listId) const;
+    // The snapshot a guest gets: WorkspaceJson::toJson minus unshared lists.
+    // If nothing is shared, one empty placeholder list stands in (a show
+    // with no lists at all can't be shown).
+    QJsonObject guestSnapshot() const;
+    static QUuid placeholderListId();
+
 signals:
     void peopleChanged();
     void guestJoined(const QString &name);
     void guestLeft(const QString &name);
     // A guest asked; MainWindow does it (checks allowGo itself is done here).
     void goRequested(const QString &byName);
+    // Part 3: a guest's GO on ITS OWN standby (only when HostState.guestGoOwn
+    // and the cue's list is shared). The host fires exactly that cue and
+    // leaves its own playhead where it is.
+    void goCueRequested(const QString &byName, const QUuid &cue, const QUuid &list);
     void panicRequested(const QString &byName);
     void saveRequested(const QString &byName);
     // A guest's edits were applied (for the status line).
@@ -165,6 +181,17 @@ private:
     Guest *guestForMachine(const QUuid &machine) const;
     QSet<QString> m_servable;                        // files the host itself put in the show
     int m_helloTimeoutMs = 5000;
+    // Part 3: sharing some lists, per-cue "plays on".
+    QJsonArray filterOutgoing(const QJsonArray &ops) const;
+    bool filterIncoming(QJsonArray &ops) const;    // false: something was dropped
+    QJsonArray sharedListsMeta() const;
+    QSet<QUuid> currentSharedIds() const;
+    bool pathInSharedList(const QString &path) const;
+    void onShareChanged();
+    void watchWorkspace(core::Workspace *ws);
+    QSet<QUuid> m_sharedSent;                        // the lists guests have now
+    bool m_shareFlushing = false;                    // flushing edits made under the old selection
+    QSet<QUuid> m_noticedPlaysOn;                    // cues already complained about
     QTimer *m_peopleTimer = nullptr;
     qint64 m_lastPeopleMs = 0;
 };

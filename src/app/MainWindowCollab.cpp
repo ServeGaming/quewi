@@ -82,6 +82,14 @@ void MainWindow::setupCollab(QMenu *toolsMenu)
     m_collabStateTimer = new QTimer(this);
     m_collabStateTimer->setInterval(150);
     connect(m_collabStateTimer, &QTimer::timeout, this, &MainWindow::updateCollabState);
+
+    // Part 3: which cue a guest's GO fires (remembered on this computer), the
+    // panel's "Shared with guests" ticks, and the cue list's "Plays on ▸".
+    m_collabGuestGoOwn = QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"))
+                             .value(QStringLiteral("collab/guestGoOwn"), true).toBool();
+    wireShareLists();
+    if (m_cueListView)
+        m_cueListView->setPlaysOnProvider([this] { return playsOnMachines(); });
 }
 
 QString MainWindow::collabCueLabel(const QUuid &id) const
@@ -151,6 +159,9 @@ bool MainWindow::startHosting(quint16 port, const QString &code)
     if (!code.isEmpty()) m_collabHost->setCode(code);
     // Test hook: start with "Guests can GO" on.
     if (qEnvironmentVariableIsSet("QUEWI_COLLAB_ALLOW_GO")) m_collabAllowGo = true;
+    // Test hook: QUEWI_COLLAB_GUEST_GO=host|own — which cue a guest's GO fires.
+    if (qEnvironmentVariableIsSet("QUEWI_COLLAB_GUEST_GO"))
+        m_collabGuestGoOwn = qEnvironmentVariable("QUEWI_COLLAB_GUEST_GO") != QLatin1String("host");
     if (!m_collabHost->isRunning()
         && !m_collabHost->start(m_workspace.get(), computerName(), port,
                                 // Test copies listen on this computer only
@@ -175,6 +186,7 @@ bool MainWindow::startHosting(quint16 port, const QString &code)
     m_actLeave->setEnabled(true);
     m_actLeave->setText(tr("&Stop hosting"));
     refreshCollabPeople();
+    refreshShareLists();
     if (auto *cue = m_cueListView ? m_cueListView->nextCue() : nullptr)
         m_collabHost->setHostCue(cue->id());
     return true;
@@ -240,6 +252,9 @@ void MainWindow::ensureCollabHost()
             onGoRequested();
             statusBar()->showMessage(tr("GO from %1").arg(n), 2000);
         });
+        // Part 3: a guest's GO on the guest's own standby: that exact cue,
+        // and the host's playhead stays put.
+        connect(m_collabHost.get(), &collab::CollabHost::goCueRequested, this, &MainWindow::collabFireGuestCue);
         connect(m_collabHost.get(), &collab::CollabHost::panicRequested, this, [this](const QString &n) {
             if (m_actPanic) m_actPanic->trigger();
             statusBar()->showMessage(tr("Panic from %1").arg(n), 3000);
@@ -267,6 +282,15 @@ void MainWindow::showHostDialog()
     wireRolesEditor(dlg);
     dlg->setAllowEdit(m_collabAllowEdit);
     dlg->setAllowGo(m_collabAllowGo);
+    dlg->setGuestGoOwn(m_collabGuestGoOwn);
+    connect(dlg, &ui::CollabDialog::guestGoOwnChanged, this, [this](bool own) {
+        m_collabGuestGoOwn = own;
+        QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"))
+            .setValue(QStringLiteral("collab/guestGoOwn"), own);
+        updateCollabState();
+    });
+    wireShareLists();
+    refreshShareLists();
     auto refresh = [this, dlg] {
         const bool on = collabHosting();
         dlg->setRunning(on);
@@ -318,9 +342,11 @@ void MainWindow::updateCollabState()
     s.locked = m_showMode;
     s.allowEdit = m_collabAllowEdit;
     s.allowGo = m_collabAllowGo;
+    s.guestGoOwn = m_collabGuestGoOwn;
     s.dirty = m_workspace && m_workspace->isDirty();
     s.path = m_currentPath;
     m_collabHost->setState(s);
+    refreshShareLists();     // lists added / renamed: the ticks follow (cheap when nothing changed)
 }
 
 void MainWindow::refreshCollabPeople()
@@ -350,6 +376,7 @@ void MainWindow::collabWorkspaceSwapped()
         connect(m_workspace->outputRoles(), &core::OutputRoles::changed, this, &MainWindow::refreshRoles,
                 Qt::UniqueConnection);
     refreshRoles();
+    refreshShareLists();
 }
 
 // ── Joining ─────────────────────────────────────────────────────────────────
@@ -590,6 +617,7 @@ void MainWindow::leaveCollab()
         statusBar()->showMessage(tr("Stopped hosting"), 3000);
         resetHistoryFeed(false);
         refreshNameChip();
+        refreshShareLists();
         return;
     }
     if (collabGuestJoined()) m_collabGuest->leave();   // → left("") → onGuestLeft
@@ -775,6 +803,7 @@ void MainWindow::registerTestHooks()
         const QString path = std::get<QString>(m.args[0].value);
         QMetaObject::invokeMethod(this, [this, path] { grab().save(path); }, Qt::QueuedConnection);
     });
+    registerCollabPart3TestHooks();
 }
 
 // The cue the operator is on, for the people list.

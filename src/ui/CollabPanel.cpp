@@ -1,5 +1,6 @@
 #include "ui/CollabPanel.h"
 
+#include "ui/ShareListsEditor.h"
 #include "ui/Theme.h"
 
 #include <QByteArray>
@@ -183,6 +184,18 @@ CollabPanel::CollabPanel(QWidget *parent)
     rb->addWidget(m_roles);
     m_rolesBlock->hide();
     root->addWidget(m_rolesBlock);
+
+    // ── Shared with guests (host only, Part 3) ───────────────────────
+    m_shareBlock = new QWidget(this);
+    m_shareBlock->setObjectName(QStringLiteral("collabShareBlock"));
+    auto *sb = new QVBoxLayout(m_shareBlock);
+    sb->setContentsMargins(0, 0, 0, 0);
+    sb->setSpacing(4);
+    sb->addWidget(sectionHeader(tr("SHARED WITH GUESTS"), m_shareBlock));
+    m_share = new ShareListsEditor(m_shareBlock);
+    sb->addWidget(m_share);
+    m_shareBlock->hide();
+    root->addWidget(m_shareBlock);
 
     // ── People ───────────────────────────────────────────────────────
     m_peopleHeader = sectionHeader(tr("PEOPLE"), this);
@@ -368,6 +381,11 @@ void CollabPanel::setHostState(const collab::HostState &state, const CueLabel &c
 
     m_goNote->setVisible(state.allowGo);
     m_hostBlock->show();
+}
+
+void CollabPanel::setShareVisible(bool on)
+{
+    m_shareBlock->setVisible(on);
 }
 
 void CollabPanel::clearHostState()

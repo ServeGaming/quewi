@@ -5,6 +5,10 @@
 #include <QTreeView>
 #include <QUrl>
 
+#include <functional>
+
+#include "ui/PlaysOnPicker.h"
+
 class QContextMenuEvent;
 
 namespace quewi::core { class CueListModel; class Workspace; }
@@ -55,6 +59,12 @@ public:
     // entering / leaving Show Mode.
     void setShowModeLocked(bool locked);
     bool showModeLocked() const { return m_showLocked; }
+
+    // Shared shows (Part 3): the machines the right-click "Plays on ▸" menu
+    // offers besides Default and This computer (the host). No provider = no
+    // menu. Choosing applies to every selected cue, one undo step.
+    using PlaysOnProvider = std::function<QList<PlaysOnPicker::Machine>()>;
+    void setPlaysOnProvider(PlaysOnProvider fn) { m_playsOnProvider = std::move(fn); }
 
 signals:
     void currentCueChanged(quewi::cues::Cue *cue);
@@ -107,6 +117,7 @@ private:
 
     QPointer<core::Workspace> m_workspace;
     QString m_filterText;
+    PlaysOnProvider m_playsOnProvider;
 
     // Drag-indicator state — tracked so paintEvent can draw a thicker
     // line than the default 1px QStyle drop indicator. Cleared on drop

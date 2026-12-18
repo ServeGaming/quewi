@@ -16,6 +16,7 @@ class PatchManager;
 class ScriptModel;
 class CartGrid;
 class OutputRoles;
+class CollabShare;
 
 using CueId = QUuid;
 using CueListId = QUuid;
@@ -70,6 +71,10 @@ public:
     // machine). Empty = the host plays everything. Saved as meta outputs_json.
     OutputRoles *outputRoles() const { return m_outputRoles.get(); }
 
+    // Which cue lists a host shares with guests (all, unless unticked).
+    // Host-only; never synced. Saved as meta collab_share_json.
+    CollabShare *collabShare() const { return m_collabShare.get(); }
+
     // Unsaved = the undo stack moved since the last save, OR something that
     // bypasses the undo stack changed: soundboard layout/keys, mix channels and
     // ensembles, patches, script notes, cue-list add/remove/rename/reorder, or
@@ -98,6 +103,7 @@ private:
     std::unique_ptr<CartGrid>      m_cart;
     std::unique_ptr<mix::MixShow>  m_mixShow;
     std::unique_ptr<OutputRoles>   m_outputRoles;
+    std::unique_ptr<CollabShare>   m_collabShare;
     bool m_modified = false;   // a non-undoable edit since the last save/load
 };
 

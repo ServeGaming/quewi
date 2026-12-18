@@ -44,10 +44,25 @@ void addDest(QList<RouteDest> &out, const QUuid &machine, RunPart part)
     out.append({ machine, part });
 }
 
-// Where the parts of a cue of type `t` play (null = here).
-void destsFor(QList<RouteDest> &out, const QString &t, bool picture, bool sound,
-              const std::function<QUuid(const QString &)> &machineFor)
+bool routable(const QString &t)
 {
+    static const QSet<QString> types { S("audio"), S("video"), S("image"), S("text"), S("osc"),
+                                       S("midi"), S("msc"), S("light"), S("light-fade") };
+    return types.contains(t);
+}
+
+// Where the parts of `c` (type `t`) play (null = here). Its own "plays on"
+// choice, if it has one, wins over the roles: all of it goes there.
+void destsFor(QList<RouteDest> &out, const cues::Cue *c, const QString &t, bool picture, bool sound,
+              const std::function<QUuid(const QString &)> &machineFor,
+              const PlaysOnOverride &override)
+{
+    if (override && c && routable(t)) {
+        if (const auto chosen = override(c)) {
+            addDest(out, *chosen, RunPart::All);
+            return;
+        }
+    }
     if (t == QLatin1String("audio")) {
         addDest(out, machineFor(S("sound")), RunPart::All);
     } else if (t == QLatin1String("video")) {
@@ -98,8 +113,19 @@ QString roleForCue(const cues::Cue *cue)
     return {};
 }
 
+std::optional<QUuid> parsePlaysOn(const QString &value)
+{
+    const QString v = value.trimmed();
+    if (v.isEmpty()) return std::nullopt;
+    if (v == QLatin1String(kPlaysOnHost)) return QUuid();
+    const QUuid id(v);
+    if (id.isNull()) return std::nullopt;
+    return id;
+}
+
 QList<RouteDest> routeCue(const core::Workspace *ws, const cues::Cue *cue,
-                          const std::function<QUuid(const QString &role)> &machineFor)
+                          const std::function<QUuid(const QString &role)> &machineFor,
+                          const PlaysOnOverride &override)
 {
     QList<RouteDest> out;
     if (!cue || !machineFor) return out;
@@ -118,10 +144,10 @@ QList<RouteDest> routeCue(const core::Workspace *ws, const cues::Cue *cue,
         // A targeting cue's action isn't split into halves: whichever machine
         // gets it runs the whole cue (a Stop reaches both voices there).
         QList<RouteDest> parts;
-        destsFor(parts, tt, picture, sound, machineFor);
+        destsFor(parts, target, tt, picture, sound, machineFor, override);
         for (const auto &d : parts) addDest(out, d.machine, RunPart::All);
     } else {
-        destsFor(out, t, true, true, machineFor);
+        destsFor(out, cue, t, true, true, machineFor, override);
     }
 
     // Nothing but "here, everything": run it the normal way.

@@ -25,6 +25,19 @@
   waveform with a playhead instead of the thin bar. Click anywhere on it to
   jump there. The waveforms shrink as more tracks play at once.
   [The ACTIVE strip →](../using-quewi/transport.md#the-active-strip-bar-or-waveform)
+- **A guest's GO plays the guest's own next cue.** On a shared show, GO on a
+  guest now fires the cue standing by on the guest's screen, and the guest's
+  playhead moves on. The host's playhead stays put. The host can switch back
+  to "the host's next cue" in **Tools → Host this show…**.
+  [While you're joined →](../using-quewi/collaboration.md#while-youre-joined)
+- **Share only some lists.** Untick cue lists, soundboards, mix (DCA) or
+  matrix lists under **Shared with guests** to keep them on the host. Guests
+  don't see them, can't edit them and don't get their audio files.
+  [Sharing only some lists →](../using-quewi/collaboration.md#sharing-only-some-lists)
+- **Choose where each cue plays.** Right-click cues → **Plays on** to send a
+  cue to a particular computer, or keep it on the host, whatever its role
+  says. There's a **Plays on** column too.
+  [Choosing where one cue plays →](../using-quewi/collaboration.md#choosing-where-one-cue-plays)
 
 ## 1.3.5 (2026-12-03)
 

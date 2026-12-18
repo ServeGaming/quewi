@@ -3573,6 +3573,11 @@ bool MainWindow::goPreflight()
 
 void MainWindow::onGoRequested()
 {
+    // A guest's GO goes to the host, naming the guest's own standby.
+    if (collabGuestJoined()) {
+        collabGuestGo(m_cueListView->nextCue(), m_model ? m_model->cueList() : nullptr, true);
+        return;
+    }
     if (!goPreflight()) return;
     auto *cue = m_cueListView->nextCue();
     if (!cue) {
@@ -3712,6 +3717,7 @@ void MainWindow::onListGoRequested(const QString &listId)
     // The list on screen: this IS the main GO.
     if (m_model && m_model->cueList() == list) { onGoRequested(); return; }
 
+    if (collabGuestJoined()) { collabGuestGo(standbyCueFor(list), list, false); return; }
     if (!goPreflight()) return;
     auto *cue = standbyCueFor(list);
     if (!cue) {

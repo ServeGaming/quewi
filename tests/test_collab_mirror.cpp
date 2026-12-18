@@ -15,6 +15,9 @@
 #include "audio/AudioCue.h"
 #include "collab/CollabTypes.h"
 #include "collab/Identity.h"
+#include "collab/Roles.h"
+#include "core/CollabShare.h"
+#include <QJsonDocument>
 #include "collab/WorkspaceJson.h"
 #include "collab/WorkspaceMirror.h"
 #include "core/CartGrid.h"
@@ -318,6 +321,14 @@ private slots:
         collab::HostState empty;
         QCOMPARE(collab::HostState::fromJson(empty.toJson()), empty);
         QVERIFY(collab::HostState::fromJson(empty.toJson()).standby.isNull());
+        // Part 3: guests GO their own cue by default; "the host's" round-trips;
+        // a 1.3.5 host (no "guestGo") reads as the host's.
+        QVERIFY(empty.guestGoOwn);
+        s.guestGoOwn = false;
+        QCOMPARE(collab::HostState::fromJson(s.toJson()), s);
+        QJsonObject old = empty.toJson();
+        old.remove(QStringLiteral("guestGo"));
+        QVERIFY(!collab::HostState::fromJson(old).guestGoOwn);
     }
 
     void everyEditKindConverges_data()
@@ -811,6 +822,79 @@ private slots:
             QVERIFY(show::ShowFile::load(dir.filePath("without.quewi"), b));
             QVERIFY(b.outputRoles()->isEmpty());
         }
+    }
+
+    // Part 3: which lists a host shares is saved with the show (host-only,
+    // not a synced section), and a cue's "plays on" is a field like any other.
+    void shareAndPlaysOnSurviveTheShowFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QUuid m = QUuid::createUuid();
+        QUuid hidden;
+        {
+            Workspace a;
+            buildRich(a);
+            hidden = a.cueLists()[1]->id();
+            a.markClean();
+            a.collabShare()->setShared(hidden, false);
+            QVERIFY(a.isDirty());                         // unsaved, like any show change
+            auto *cue = a.cueLists()[0]->cueAt(0);
+            cue->setField(QStringLiteral("playsOn"), m.toString());
+            cue->setField(QStringLiteral("playsOnName"), QStringLiteral("Brave Otter"));
+            QVERIFY(show::ShowFile::save(dir.filePath("share.quewi"), a));
+            Workspace b;
+            QVERIFY(show::ShowFile::load(dir.filePath("share.quewi"), b));
+            QVERIFY(!b.collabShare()->isShared(hidden));
+            QVERIFY(b.collabShare()->isShared(b.cueLists()[0]->id()));
+            QCOMPARE(b.cueLists()[0]->cueAt(0)->playsOn(), m.toString());
+            QCOMPARE(b.cueLists()[0]->cueAt(0)->playsOnName(), QStringLiteral("Brave Otter"));
+            QCOMPARE(b.cueLists()[0]->cueAt(1)->playsOn(), QString());
+        }
+        // Never part of the snapshot / sections a guest gets.
+        Workspace c;
+        c.addCueList(std::make_unique<CueList>(QStringLiteral("Main")));
+        c.collabShare()->setShared(c.cueLists()[0]->id(), false);
+        for (const auto &n : WJ::sectionNames())
+            QVERIFY(!QJsonDocument(WJ::section(c, n)).toJson().contains("unshared"));
+        // An unset choice isn't saved at all (older quewis read the same payload).
+        cues::MemoCue memo;
+        QVERIFY(!memo.toPayload().contains(QStringLiteral("playsOn")));
+        memo.setField(QStringLiteral("playsOn"), QStringLiteral("host"));
+        QCOMPARE(memo.toPayload().value(QStringLiteral("playsOn")).toString(), QStringLiteral("host"));
+        QVERIFY(memo.field(QStringLiteral("playsOn")).isValid());   // the OSC /set/ path needs a valid field
+    }
+
+    void playsOnTravelsAsACueSet()
+    {
+        Workspace host;
+        buildRich(host);
+        auto guest = cloneOf(host);
+        WorkspaceMirror hm(&host);
+        auto *cue = host.cueLists()[0]->cueAt(0);
+        const auto ops = collect(hm, [&] {
+            edit(host, cue, QStringLiteral("playsOn"), QStringLiteral("host"));
+        });
+        QCOMPARE(ops.size(), 1);
+        QCOMPARE(ops.at(0).toObject().value("op").toString(), QStringLiteral("cueSet"));
+        QVERIFY(WorkspaceMirror(guest.get()).applyOps(ops, false).ok);
+        QCOMPARE(guest->cueLists()[0]->cueAt(0)->playsOn(), QStringLiteral("host"));
+        QCOMPARE(J(host), J(*guest));
+        // Back to default travels as a removed key.
+        const auto back = collect(hm, [&] { host.undoStack()->undo(); });
+        QVERIFY(WorkspaceMirror(guest.get()).applyOps(back, false).ok);
+        QCOMPARE(guest->cueLists()[0]->cueAt(0)->playsOn(), QString());
+        QCOMPARE(J(host), J(*guest));
+    }
+
+    void parsePlaysOn()
+    {
+        QVERIFY(!collab::parsePlaysOn(QString()).has_value());
+        QVERIFY(!collab::parsePlaysOn(QStringLiteral("garbage")).has_value());
+        QVERIFY(collab::parsePlaysOn(QStringLiteral("host")).has_value());
+        QVERIFY(collab::parsePlaysOn(QStringLiteral("host"))->isNull());
+        const QUuid m = QUuid::createUuid();
+        QCOMPARE(*collab::parsePlaysOn(m.toString()), m);
     }
 
     void identityIsStoredOnceAndNeverTouchesRealSettings()

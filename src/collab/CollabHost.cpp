@@ -4,6 +4,7 @@
 #include "collab/Identity.h"
 #include "collab/WorkspaceJson.h"
 #include "collab/WorkspaceMirror.h"
+#include "core/CollabShare.h"
 #include "core/CueList.h"
 #include "core/OutputRoles.h"
 #include "core/Workspace.h"
@@ -118,6 +119,7 @@ struct CollabHost::Guest {
     QUuid cue;
     QUuid machineId;            // the guest's persistent Identity id
     QSet<QUuid> playing;        // what it says it is playing (cues we sent it to run)
+    bool runsForUs = false;     // we have sent it a cue to run (a role, or a cue's "plays on")
     qint64 lastResyncMs = 0;
     bool resyncQueued = false;
     std::deque<Out> files;      // file reads being streamed, in order
@@ -179,9 +181,7 @@ bool CollabHost::start(core::Workspace *ws, const QString &hostName, quint16 por
     m_hostName = hostName.isEmpty() ? tr("Host") : hostName;
     m_hostId = QUuid::createUuid();
     if (m_hostMachineId.isNull()) m_hostMachineId = Identity::machineId();
-    m_noticedRoles.clear();
-    if (auto *roles = ws->outputRoles())
-        connect(roles, &core::OutputRoles::changed, this, [this] { m_noticedRoles.clear(); });
+    watchWorkspace(ws);
     m_code = QStringLiteral("%1").arg(QRandomGenerator::system()->bounded(1000000), 6, 10, QLatin1Char('0'));
     m_badCodes.clear();
     m_stateSent = false;
@@ -234,6 +234,10 @@ void CollabHost::stop()
     delete m_server;   m_server = nullptr;
     delete m_beacon;   m_beacon = nullptr;
     delete m_mirror;   m_mirror = nullptr;
+    if (m_ws) {
+        if (m_ws->outputRoles()) disconnect(m_ws->outputRoles(), nullptr, this, nullptr);
+        if (m_ws->collabShare()) disconnect(m_ws->collabShare(), nullptr, this, nullptr);
+    }
     m_ws = nullptr;
     m_servable.clear();
     emit peopleChanged();
@@ -269,10 +273,12 @@ void CollabHost::setWorkspace(core::Workspace *ws)
 {
     if (!m_server) return;
     delete m_mirror;
+    if (m_ws) {
+        if (m_ws->outputRoles()) disconnect(m_ws->outputRoles(), nullptr, this, nullptr);
+        if (m_ws->collabShare()) disconnect(m_ws->collabShare(), nullptr, this, nullptr);
+    }
     m_ws = ws;
-    m_noticedRoles.clear();
-    if (ws && ws->outputRoles())
-        connect(ws->outputRoles(), &core::OutputRoles::changed, this, [this] { m_noticedRoles.clear(); });
+    watchWorkspace(ws);
     rebuildServable();
     m_mirror = new WorkspaceMirror(ws, this);
     connect(m_mirror, &WorkspaceMirror::opsReady, this, &CollabHost::onMirrorOps);
@@ -474,7 +480,7 @@ void CollabHost::sendResync(Guest *g)
     if (!m_ws || !m_mirror) return;
     m_mirror->flush();     // anything queued goes out as ops first, then the snapshot supersedes it
     if (!m_guests.contains(g)) return;
-    send(g, { { S("op"), S("resync") }, { S("snapshot"), WorkspaceJson::toJson(*m_ws) } });
+    send(g, { { S("op"), S("resync") }, { S("snapshot"), guestSnapshot() } });
 }
 
 // Rate limited: a guest can ask for a full snapshot at most once per 2 s; a
@@ -527,10 +533,14 @@ void CollabHost::onMirrorOps(const QJsonArray &ops)
     const bool byGuest = !m_lastEditor.isEmpty();
     const QString byName = byGuest ? m_lastEditor : hostMachineName();
     const QUuid byId = byGuest ? m_lastEditorId : hostMachineId();
-    broadcast({ { S("op"), S("ops") },
-                { S("ops"), ops },
-                { S("by"), byName },
-                { S("byId"), byId.toString() } });
+    // Unshared lists never reach guests (Part 3).
+    const QJsonArray out = filterOutgoing(ops);
+    if (!out.isEmpty())
+        broadcast({ { S("op"), S("ops") },
+                    { S("ops"), out },
+                    { S("by"), byName },
+                    { S("byId"), byId.toString() } });
+    if (!m_shareFlushing) m_sharedSent = currentSharedIds();
     emit changesApplied(ops, byId, byName);
 }
 
@@ -596,16 +606,17 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
                   { S("hostName"), m_hostName },
                   { S("hostMachineId"), hostMachineId().toString() },
                   { S("showName"), m_ws->name() },
-                  { S("snapshot"), WorkspaceJson::toJson(*m_ws) },
+                  { S("snapshot"), guestSnapshot() },
                   { S("state"), m_state.toJson() },
                   { S("people"), peopleJson(people()) } });
         sendPeople();      // tell the others (the newcomer gets a second copy, harmless)
+        m_noticedPlaysOn.clear();   // a machine that wasn't here may be now
         emit guestJoined(g->name);
         return;
     }
 
     if (op == QLatin1String("ops")) {
-        const QJsonArray ops = msg.value(S("ops")).toArray();
+        QJsonArray ops = msg.value(S("ops")).toArray();
         if (!m_state.allowEdit || m_state.locked) {
             send(g, { { S("op"), S("notice") },
                       { S("text"), m_state.locked ? tr("The show is locked: editing is off.")
@@ -613,6 +624,9 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
             requestResync(g);
             return;
         }
+        // Edits to a list this guest isn't given never apply (Part 3); a
+        // "lists" op keeps the unshared lists where they are.
+        const bool clean = filterIncoming(ops);
         m_mirror->flush();                 // host changes still queued aren't the guest's
         m_lastEditor = g->name;
         m_lastEditorId = g->machineId;
@@ -622,6 +636,9 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
         m_lastEditorId = QUuid();
         if (!r.ok) {
             emit logMessage(tr("%1's edit didn't fit (%2); resyncing them").arg(g->name, r.error));
+            requestResync(g);
+        } else if (!clean) {
+            send(g, { { S("op"), S("notice") }, { S("text"), tr("That list isn't shared with you.") } });
             requestResync(g);
         }
         emit editedBy(g->name);
@@ -635,8 +652,24 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
             send(g, { { S("op"), S("notice") }, { S("text"), tr("Guests can't GO on this show.") } });
             return;
         }
-        if (op == QLatin1String("go")) emit goRequested(g->name);
-        else                           emit panicRequested(g->name);
+        if (op == QLatin1String("panic")) {
+            emit panicRequested(g->name);
+            return;
+        }
+        // Part 3: a guest's GO names the cue it means (its own standby). The
+        // host fires that cue when guests GO their own cues; otherwise (or
+        // from a 1.3.5 guest, which names none) it fires the host's standby.
+        const QUuid cue(msg.value(S("cue")).toString());
+        const QUuid list(msg.value(S("list")).toString());
+        if (m_state.guestGoOwn && !cue.isNull()) {
+            if (!isListShared(list) || list == placeholderListId()) {
+                send(g, { { S("op"), S("notice") }, { S("text"), tr("That cue isn't shared with you.") } });
+                return;
+            }
+            emit goCueRequested(g->name, cue, list);
+        } else {
+            emit goRequested(g->name);
+        }
     } else if (op == QLatin1String("save")) {
         if (!m_state.allowEdit || m_state.locked) {
             send(g, { { S("op"), S("notice") },
@@ -648,7 +681,8 @@ void CollabHost::handle(Guest *g, const QJsonObject &msg)
     } else if (op == QLatin1String("playing") || op == QLatin1String("cueEvent")) {
         // What a machine playing for us reports. Only machines that hold a
         // role are listened to; run / transport never flow the other way.
-        bool hasRole = false;
+        // (Or that we have sent a cue to run: a cue's own "plays on".)
+        bool hasRole = g->runsForUs;
         if (m_ws && m_ws->outputRoles())
             for (const QUuid &m : m_ws->outputRoles()->roles())
                 if (m == g->machineId) hasRole = true;
@@ -708,9 +742,10 @@ QUuid CollabHost::connectedMachineByName(const QString &name) const
 
 QList<RouteDest> CollabHost::route(const cues::Cue *cue)
 {
-    if (!m_ws || !m_ws->outputRoles() || m_ws->outputRoles()->isEmpty()) return {};
+    if (!m_ws || !cue) return {};
     auto *roles = m_ws->outputRoles();
     const auto machineFor = [this, roles](const QString &role) -> QUuid {
+        if (!roles) return {};
         const QUuid m = roles->machineFor(role);
         if (m.isNull() || m == m_hostMachineId) return {};
         if (guestForMachine(m)) return m;
@@ -723,24 +758,45 @@ QList<RouteDest> CollabHost::route(const cues::Cue *cue)
         }
         return {};
     };
-    return routeCue(m_ws, cue, machineFor);
+    // A cue's own "plays on" (Part 3) wins over the roles. The host itself
+    // (by "host" or by its machine id) = here. A machine that isn't connected
+    // falls back to the roles, and says so once per cue.
+    const auto playsOn = [this](const cues::Cue *c) -> std::optional<QUuid> {
+        const auto chosen = parsePlaysOn(c->playsOn());
+        if (!chosen) return std::nullopt;
+        if (chosen->isNull() || *chosen == hostMachineId()) return QUuid();
+        if (guestForMachine(*chosen)) return *chosen;
+        if (!m_noticedPlaysOn.contains(c->id())) {
+            m_noticedPlaysOn.insert(c->id());
+            const QString who = c->playsOnName().isEmpty() ? tr("another computer") : c->playsOnName();
+            const QString num = c->number() == 0.0 ? QString() : QString::number(c->number());
+            const QString what = num.isEmpty() ? (c->name().isEmpty() ? c->typeName() : c->name())
+                                               : tr("Cue %1").arg(num);
+            emit notice(tr("%1 is set to play on %2, who isn't here — playing it by role instead")
+                            .arg(what, who));
+        }
+        return std::nullopt;
+    };
+    return routeCue(m_ws, cue, machineFor, playsOn);
 }
 
 bool CollabHost::sendRun(const QUuid &machine, const QUuid &cue, RunPart part)
 {
     Guest *g = guestForMachine(machine);
     if (!g) return false;
+    g->runsForUs = true;
     send(g, { { S("op"), S("run") }, { S("cue"), cue.toString() }, { S("part"), partName(part) } });
     return true;
 }
 
 void CollabHost::sendTransport(const QString &what, double seconds)
 {
-    if (!m_ws || !m_ws->outputRoles()) return;
+    if (!m_ws) return;
     QSet<QUuid> have;
-    for (const QUuid &m : m_ws->outputRoles()->roles()) have.insert(m);
+    if (m_ws->outputRoles())
+        for (const QUuid &m : m_ws->outputRoles()->roles()) have.insert(m);
     for (Guest *g : m_guests)
-        if (g->joined && !g->dropping && have.contains(g->machineId))
+        if (g->joined && !g->dropping && (have.contains(g->machineId) || g->runsForUs))
             send(g, { { S("op"), S("transport") }, { S("what"), what }, { S("seconds"), seconds } });
 }
 
@@ -771,6 +827,198 @@ QVector<CollabHost::Machine> CollabHost::machines() const
     return out;
 }
 
+// ── sharing only some lists (Part 3) ───────────────────────────────────
+
+void CollabHost::watchWorkspace(core::Workspace *ws)
+{
+    m_noticedRoles.clear();
+    m_noticedPlaysOn.clear();
+    if (!ws) { m_sharedSent.clear(); return; }
+    if (auto *roles = ws->outputRoles())
+        connect(roles, &core::OutputRoles::changed, this, [this] { m_noticedRoles.clear(); });
+    if (auto *share = ws->collabShare())
+        connect(share, &core::CollabShare::changed, this, &CollabHost::onShareChanged);
+    m_sharedSent = currentSharedIds();
+}
+
+QUuid CollabHost::placeholderListId()
+{
+    // Fixed, so every guest and every run agree on it.
+    static const QUuid id(QStringLiteral("{6b1f0a52-3c1e-4f7e-9b0d-5a8e2c4d1f00}"));
+    return id;
+}
+
+bool CollabHost::isListShared(const QUuid &listId) const
+{
+    if (!m_ws || !m_ws->collabShare()) return true;
+    return m_ws->collabShare()->isShared(listId);
+}
+
+QSet<QUuid> CollabHost::currentSharedIds() const
+{
+    QSet<QUuid> out;
+    if (!m_ws) return out;
+    for (const auto &l : m_ws->cueLists())
+        if (isListShared(l->id())) out.insert(l->id());
+    return out;
+}
+
+namespace {
+QJsonObject placeholderMeta()
+{
+    return { { S("id"), CollabHost::placeholderListId().toString() },
+             { S("name"), CollabHost::tr("Nothing shared") },
+             { S("kind"), S("normal") } };
+}
+} // namespace
+
+QJsonArray CollabHost::sharedListsMeta() const
+{
+    QJsonArray out;
+    if (m_ws)
+        for (const auto &l : m_ws->cueLists())
+            if (isListShared(l->id())) out.append(WorkspaceJson::listMeta(*l));
+    if (out.isEmpty()) out.append(placeholderMeta());
+    return out;
+}
+
+QJsonObject CollabHost::guestSnapshot() const
+{
+    if (!m_ws) return {};
+    QJsonObject snap = WorkspaceJson::toJson(*m_ws);
+    QJsonArray lists;
+    for (const auto &v : snap.value(S("lists")).toArray())
+        if (isListShared(QUuid(v.toObject().value(S("id")).toString()))) lists.append(v);
+    if (lists.isEmpty()) {
+        QJsonObject p = placeholderMeta();
+        p.insert(S("cues"), QJsonArray());
+        lists.append(p);
+    }
+    snap.insert(S("lists"), lists);
+    return snap;
+}
+
+QJsonArray CollabHost::filterOutgoing(const QJsonArray &ops) const
+{
+    // While the share selection changes, edits still queued were made under
+    // the old one: filter them by what guests have now (newly shared lists
+    // arrive whole, right after).
+    const auto shared = [this](const QUuid &id) {
+        return m_shareFlushing ? m_sharedSent.contains(id) : isListShared(id);
+    };
+    if (!m_shareFlushing && (!m_ws || !m_ws->collabShare() || m_ws->collabShare()->isEmpty())) return ops;
+    QJsonArray out;
+    for (const auto &v : ops) {
+        QJsonObject o = v.toObject();
+        const QString kind = o.value(S("op")).toString();
+        if (kind == QLatin1String("cueSet") || kind == QLatin1String("cueInsert")
+            || kind == QLatin1String("cueRemove")) {
+            if (!shared(QUuid(o.value(S("list")).toString()))) continue;
+        } else if (kind == QLatin1String("lists")) {
+            QJsonArray lists;
+            for (const auto &l : o.value(S("lists")).toArray())
+                if (shared(QUuid(l.toObject().value(S("id")).toString()))) lists.append(l);
+            if (lists.isEmpty()) lists.append(placeholderMeta());
+            o.insert(S("lists"), lists);
+        }
+        out.append(o);
+    }
+    return out;
+}
+
+bool CollabHost::filterIncoming(QJsonArray &ops) const
+{
+    const QUuid placeholder = placeholderListId();
+    const bool everything = !m_ws || !m_ws->collabShare() || m_ws->collabShare()->isEmpty();
+    bool clean = true;
+    QJsonArray out;
+    for (const auto &v : ops) {
+        QJsonObject o = v.toObject();
+        const QString kind = o.value(S("op")).toString();
+        if (kind == QLatin1String("cueSet") || kind == QLatin1String("cueInsert")
+            || kind == QLatin1String("cueRemove")) {
+            const QUuid list(o.value(S("list")).toString());
+            if (list == placeholder || !isListShared(list)) { clean = false; continue; }
+        } else if (kind == QLatin1String("lists") && m_ws) {
+            // The guest only knows the shared lists: put the others back
+            // where they are on the host, so applying this doesn't drop them.
+            QJsonArray desired;
+            for (const auto &l : o.value(S("lists")).toArray()) {
+                const QUuid id(l.toObject().value(S("id")).toString());
+                if (id == placeholder) continue;
+                if (!everything && !isListShared(id)) {
+                    // An unshared list the guest can't know about: ignore its version.
+                    bool exists = false;
+                    for (const auto &hl : m_ws->cueLists()) exists = exists || hl->id() == id;
+                    if (exists) { clean = false; continue; }
+                }
+                desired.append(l);
+            }
+            if (!everything) {
+                int i = 0;
+                for (const auto &hl : m_ws->cueLists()) {
+                    if (!isListShared(hl->id()))
+                        desired.insert(std::min<qsizetype>(i, desired.size()), WorkspaceJson::listMeta(*hl));
+                    ++i;
+                }
+            }
+            if (desired.isEmpty()) continue;            // nothing left: ignore it
+            o.insert(S("lists"), desired);
+        }
+        out.append(o);
+    }
+    ops = out;
+    return clean;
+}
+
+bool CollabHost::pathInSharedList(const QString &path) const
+{
+    if (!m_ws) return false;
+    for (const auto &l : m_ws->cueLists()) {
+        if (!isListShared(l->id())) continue;
+        for (int r = 0; r < l->cueCount(); ++r) {
+            QSet<QString> paths;
+            collectPaths(l->cueAt(r)->toPayload(), paths);
+            if (paths.contains(path)) return true;
+        }
+    }
+    return false;
+}
+
+// The host ticked / unticked lists: every guest gains or loses them now, as
+// one batch of ops (a "lists" op, then the cues of each newly shared list).
+// Marked "share" so guests don't log it as anybody's edit.
+void CollabHost::onShareChanged()
+{
+    if (!m_server || !m_ws || !m_mirror) return;
+    m_shareFlushing = true;
+    m_mirror->flush();                       // what was queued goes out under the old selection
+    m_shareFlushing = false;
+    const QSet<QUuid> now = currentSharedIds();
+    QJsonArray ops;
+    ops.append(QJsonObject{ { S("op"), S("lists") }, { S("lists"), sharedListsMeta() } });
+    for (const auto &l : m_ws->cueLists()) {
+        if (!now.contains(l->id()) || m_sharedSent.contains(l->id())) continue;
+        for (int r = 0; r < l->cueCount(); ++r) {
+            auto *cue = l->cueAt(r);
+            ops.append(QJsonObject{
+                { S("op"),      S("cueInsert") },
+                { S("list"),    l->id().toString() },
+                { S("after"),   r > 0 ? QJsonValue(l->cueAt(r - 1)->id().toString()) : QJsonValue(QJsonValue::Null) },
+                { S("id"),      cue->id().toString() },
+                { S("type"),    cue->typeKey() },
+                { S("payload"), WorkspaceMirror::stripDerived(cue->typeKey(), cue->toPayload()) } });
+        }
+    }
+    m_sharedSent = now;
+    broadcast({ { S("op"), S("ops") },
+                { S("ops"), ops },
+                { S("by"), hostMachineName() },
+                { S("byId"), hostMachineId().toString() },
+                { S("share"), true } });
+    emit logMessage(tr("Shared lists changed"));
+}
+
 // ── files ───────────────────────────────────────────────────────────────
 
 void CollabHost::rebuildServable()
@@ -791,6 +1039,7 @@ void CollabHost::rebuildServable()
 bool CollabHost::canServe(const QString &path) const
 {
     if (path.isEmpty() || !m_servable.contains(path)) return false;
+    if (!pathInSharedList(path)) return false;      // only what a shared list uses (Part 3)
     if (path.startsWith(QStringLiteral("\\\\")) || path.startsWith(QStringLiteral("//"))) return false;
     if (QDir::isRelativePath(path)) return false;
     if (!mediaExtension(path)) return false;

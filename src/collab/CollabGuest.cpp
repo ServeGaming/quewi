@@ -280,6 +280,12 @@ void CollabGuest::setMyCue(const QUuid &cue)
 }
 
 void CollabGuest::requestGo()    { if (m_joined) send({ { S("op"), S("go") } }); }
+void CollabGuest::requestGo(const QUuid &cue, const QUuid &list)
+{
+    if (!m_joined) return;
+    if (cue.isNull()) { requestGo(); return; }
+    send({ { S("op"), S("go") }, { S("cue"), cue.toString() }, { S("list"), list.toString() } });
+}
 void CollabGuest::requestPanic() { if (m_joined) send({ { S("op"), S("panic") } }); }
 void CollabGuest::requestSave()  { if (m_joined) send({ { S("op"), S("save") } }); }
 
@@ -366,7 +372,9 @@ void CollabGuest::handle(const QJsonObject &msg)
             }
             fetchFilesIn(QJsonValue(ops));
             // Someone else's change (not the echo of one of mine): history.
+            // (Lists the host started or stopped sharing aren't edits.)
             const QUuid byId(msg.value(S("byId")).toString());
+            if (msg.value(S("share")).toBool()) return;
             if (byId.isNull() || byId != myMachineId())
                 emit changesReceived(ops, byId, msg.value(S("by")).toString());
         }

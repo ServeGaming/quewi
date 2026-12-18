@@ -16,6 +16,8 @@ class QVBoxLayout;
 
 namespace quewi::ui {
 
+class ShareListsEditor;
+
 // The Collaboration panel, docked while hosting or joined: what session this
 // is, who's in it and which cue each person is on, and — on a guest — what
 // the host has standing by and playing, with a clear banner when this
@@ -54,6 +56,11 @@ public:
     // The button at the bottom: "Leave" (default) or "Stop hosting".
     void setLeaveText(const QString &text);
 
+    // Host only: "SHARED WITH GUESTS", the same checklist as the host dialog
+    // (Part 3). Hidden until setShareVisible(true).
+    ShareListsEditor *shareEditor() const { return m_share; }
+    void setShareVisible(bool on);
+
 signals:
     void leaveRequested();
 
@@ -72,6 +79,8 @@ private:
     QWidget     *m_peopleBox = nullptr;
     QVBoxLayout *m_peopleLayout = nullptr;
     QPushButton *m_leave = nullptr;
+    QWidget     *m_shareBlock = nullptr;
+    ShareListsEditor *m_share = nullptr;
     bool         m_readOnly = false;
 };
 

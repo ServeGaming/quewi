@@ -214,6 +214,7 @@ void CueListView::setModel(QAbstractItemModel *model)
         header()->resizeSection(CueListModel::ColumnPort,     54);
         header()->resizeSection(CueListModel::ColumnFile,    220);
         header()->resizeSection(CueListModel::ColumnLevel,    96);
+        header()->resizeSection(CueListModel::ColumnPlaysOn, 120);
         applyColumnVisibility();
         // The widths above are for 100 %: a zoomed list widens them to match.
         if (!qFuzzyCompare(m_zoom, 1.0)) {
@@ -690,6 +691,57 @@ void CueListView::contextMenuEvent(QContextMenuEvent *event)
             }
             stack->endMacro();
         });
+    }
+
+    // ── Plays on ▸ (shared shows, Part 3) ───────────────────────────
+    // Where each selected cue plays: by role, here on the host, or on a
+    // named machine. Only for cues that make output (sound, picture,
+    // control); logic cues always run on the host.
+    if (m_playsOnProvider) {
+        static const QStringList kOutputTypes {
+            QStringLiteral("audio"), QStringLiteral("video"), QStringLiteral("image"),
+            QStringLiteral("text"), QStringLiteral("osc"), QStringLiteral("midi"),
+            QStringLiteral("msc"), QStringLiteral("light"), QStringLiteral("light-fade") };
+        QList<cues::Cue *> outputs;
+        for (auto *c : targets)
+            if (c && kOutputTypes.contains(c->typeKey())) outputs << c;
+        if (!outputs.isEmpty()) {
+            auto *playsOn = menu.addMenu(tr("Plays on"));
+            playsOn->setObjectName(QStringLiteral("playsOnMenu"));
+            // A tick on the current choice when every cue agrees.
+            QString common = outputs.first()->playsOn();
+            for (auto *c : outputs)
+                if (c->playsOn().compare(common, Qt::CaseInsensitive) != 0) { common = QStringLiteral("\x01"); break; }
+            auto apply = [this, outputs](const QString &value, const QString &name) {
+                if (!m_workspace) return;
+                auto *stack = m_workspace->undoStack();
+                stack->beginMacro(tr("Set where cues play"));
+                for (auto *c : outputs) {
+                    if (c->playsOn() != value)
+                        stack->push(new core::EditCueFieldCommand(c, QStringLiteral("playsOn"),
+                                                                  c->playsOn(), value));
+                    if (c->playsOnName() != name)
+                        stack->push(new core::EditCueFieldCommand(c, QStringLiteral("playsOnName"),
+                                                                  c->playsOnName(), name));
+                }
+                stack->endMacro();
+            };
+            auto add = [&](const QString &text, const QString &value, const QString &name) {
+                auto *act = playsOn->addAction(text);
+                act->setCheckable(true);
+                act->setChecked(common.compare(value, Qt::CaseInsensitive) == 0);
+                act->setData(value);
+                connect(act, &QAction::triggered, this, [apply, value, name] { apply(value, name); });
+            };
+            add(PlaysOnPicker::label({}, {}), QString(), QString());
+            add(PlaysOnPicker::label(QStringLiteral("host"), {}), QStringLiteral("host"), QString());
+            const auto machines = m_playsOnProvider();
+            if (!machines.isEmpty()) playsOn->addSeparator();
+            for (const auto &mc : machines) {
+                const QString name = mc.name.isEmpty() ? tr("another computer") : mc.name;
+                add(mc.connected ? name : tr("%1 (not here)").arg(name), mc.value, mc.name);
+            }
+        }
     }
 
     menu.addSeparator();
