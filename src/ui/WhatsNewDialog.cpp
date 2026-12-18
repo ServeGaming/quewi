@@ -20,6 +20,8 @@ struct Highlight { const char *title; const char *body; };
 // Curated highlights for this release. Written to read like a person wrote
 // them — specific, second-person, no filler. Update this list each release.
 //
+// 1.4.0: Show Recorder, hold-to-fade, active waveforms, guests GO their own cue,
+// share some lists, plays on, Inspector fit + New design.
 // 1.3.5: shared outputs, computer names, Edit History, per-list GO; Inspector width.
 // 1.3.4: collaboration; QLab import; OSC replies from the listening port.
 // 1.3.3: GO waits for a loading track; TheatreMix import; key box. 1.3.2: the vamps audit fixes. 1.3.1: vamp edits reach a playing song;
@@ -27,6 +29,24 @@ struct Highlight { const char *title; const char *body; };
 // (vamps and Advance; trial keys), 1.2.0, 1.1.0, 1.0.3, 1.0.2 and 1.0.1, for
 // anyone installing this by hand from an older version.
 const Highlight kHighlights[] = {
+    { "Record the show",
+      "Tools, Record Show records every channel from your console into one "
+      "Broadcast WAV on any drive you pick, with timecode, track names and a "
+      "marker at every GO. No DAW needed." },
+    { "Hold Fade All to pause",
+      "Hold Fade All and the music fades out and pauses. Fade In and Resume "
+      "blink until you press one, then the music fades back up where it was." },
+    { "See the waveform while it plays",
+      "Click Waveform on the ACTIVE strip to see each playing track's waveform "
+      "with a playhead. Click on it to jump there." },
+    { "Guests GO their own cue",
+      "On a shared show a guest's GO fires the cue standing by on the guest's "
+      "screen. Share only the lists you want, and pick which computer plays "
+      "each cue with Plays on." },
+    { "The Inspector always fits",
+      "Nothing in the Inspector runs off the edge any more, at any width, and "
+      "long names can't stretch it. Try View, Inspector Design, New." },
+    // ── 1.3.5 ──
     { "Share the outputs",
       "In a shared show the host chooses which computer plays sound, video and "
       "lighting cues. GO stays on the host; each cue plays on its own computer." },

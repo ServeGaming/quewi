@@ -11,7 +11,7 @@ session on any computer (or a fresh conversation) continues with no gaps.
 > right now, the next one would lose nothing. *Update protocol* (last section)
 > says how.
 
-Last updated: **2026-11-16**. Latest release: **v1.3.5** (2026-12-03, `939a1db`; all 4 assets up — the DMG job hit a GitHub Mac-runner start failure, re-run passed; shared outputs, names, Edit History, per-list GO, object audio parked, Inspector width; Matthew: "Release it") on top of **v1.3.4** (2026-12-03, `db70b10`; all 4 assets up, release workflow green; collaboration, QLab import, OSC reply port; Matthew: "Yes release it so I can try it on my macbook") on top of **v1.3.3** (2026-11-16, `44c7585`; all 4 assets up, release/perf/docs green; GO waits for a loading track, TheatreMix import,
+Last updated: **2026-12-18**. Latest release: **v1.4.0** (2026-12-18; Show Recorder, hold-to-fade, active waveforms, collab part 3, Inspector fit + New design; Matthew: "do a big release when the UI fixes and everything else are done") on top of **v1.3.5** (2026-12-03, `939a1db`; all 4 assets up — the DMG job hit a GitHub Mac-runner start failure, re-run passed; shared outputs, names, Edit History, per-list GO, object audio parked, Inspector width; Matthew: "Release it") on top of **v1.3.4** (2026-12-03, `db70b10`; all 4 assets up, release workflow green; collaboration, QLab import, OSC reply port; Matthew: "Yes release it so I can try it on my macbook") on top of **v1.3.3** (2026-11-16, `44c7585`; all 4 assets up, release/perf/docs green; GO waits for a loading track, TheatreMix import,
 Inspector squash fix, key box; Matthew OK'd the bump: "push and upload that as the next version") on top of **v1.3.2** (2026-11-16, `c569dac`; audit fixes; see
 0a10; all 4 assets up; the DMG job hit a GitHub Mac-runner capacity cancel, re-run passed — first macos-15 DMG, smoke-tested by CI, not yet opened on a real Mac) on top of **v1.3.1** (2026-11-15; no DMG
 ) and **v1.3.0** (2026-10-28, `c782a65`) — vamps/Advance, Devamp, and the **first licensed release**
@@ -816,8 +816,12 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
-- **IN FLIGHT 2026-12-18 — Matthew: "do a big release when the UI fixes and everything else are
-  done"** (that is his OK to bump + tag once all of these are merged and tested together):
+- **1.4.0 (2026-12-18)** — the "big release" Matthew OK'd ("do a big release when the UI fixes and
+  everything else are done"). Contents below. Also in it: a collab file-fetch fix — a guest whose
+  save of a host file failed (shared cache `.part` collision when two guests run on one PC, or a
+  file locked by AV) never re-requested it, so the cue stayed silent; now per-pid `.part`, accept
+  an identical finished copy, retry 1/2/4/8 s; the host restarts a re-requested in-progress file.
+  collab_e2e went 1/3 → 4/4 passing.
   1. **Show Recorder phase 1** — MERGED. Engine `src/record/` (Opus): BWF/RF64 + bext + iXML +
      INFO + cue/adtl markers, sidecars `.quewirec`/.csv/.txt, timecode TOD/free-run/LTC/MTC (LTC
      at 50/59.94/60 carried as frame pairs), capture on its own thread → SPSC ring → writer
@@ -836,22 +840,31 @@ offered or deleted. Stray locks with no journal are tidied if stale.
   2. **Hold Fade All → fade & pause** — MERGED (Sonnet). Prefs `transport/holdFadePause` (default
      on), `transport/fadePauseSeconds`; GoEngine fadeOutAndPause/fadeInAndResume; OSC
      /quewi/fadePause|fadeResume, /quewi/query/transport; e2e `tests/e2e/fade_pause.py`.
-  3. **Inspector** — Fable agent in a worktree: long-name resize glitch root-cause fix (ship
-     separately) + a New design switchable in View → Inspector Design (default Classic). Matthew
-     wants to SEE the new design (send PNGs) before deciding; if he likes it, purge Classic.
+  3. **Inspector** — MERGED (Fable). Root cause was NOT long names: the contents' natural minimum
+     (audio 500 px, video 504…) exceeded the 420 px dock (≤428 at 1280 wide) with no horizontal
+     scroll, so the fader / Browse / Reset were clipped off → he had to float it. Fix: content
+     horizontal policy Ignored, fixed size hints 420/280, `tameCombo`, ElidedLabel, FlowRow,
+     labels above fields under 380 px. e2e `inspector_long_names.py` (91 failures before → pass).
+     New design: View → Inspector Design (QSettings `ui/inspectorDesign`, default Classic),
+     `src/ui/InspectorNewDesign.cpp` re-dresses the same widgets. PNGs sent to Matthew 2026-12-18;
+     **awaiting his verdict** — purge instructions are in the Fable report summary: purge Classic
+     = drop the Design enum/menu/setting, make the three `m_design == Design::New` calls
+     unconditional; purge New = delete InspectorNewDesign.cpp + those call sites + menu.
+     "Plays on" row wired into the Inspector (both designs; `Inspector::setPlaysOnProvider`,
+     `playsOnChosen` → applyPlaysOn; test `playsOnRow`). Untested: macOS fonts, light themes,
+     the clear-colour "✕" glyph in New (renders as a tiny mark offscreen).
   4. **Collaboration part 3** — MERGED (Opus): guest GO sends `go {cue,list}` and the host fires
      that cue (host setting "A guest's GO fires": their own next cue (default) / the host's);
      share only chosen lists (`core::CollabShare`, ShareListsEditor, saved in the show); per-cue
      `playsOn` field (right-click → Plays on, optional column; fallback by role when absent).
      Protocol v1, additive (1.3.5 mixes handled). e2e `collab_part3.py` 22/22, collab_e2e 34/34.
-     **TODO after #3: wire `ui::PlaysOnPicker` into the Inspector** (MainWindow::playsOnMachines /
-     applyPlaysOn are private → friend or public). Known gaps: soundboard grid layout and mix
+     PlaysOnPicker is wired into the Inspector (see #3). Known gaps: soundboard grid layout and mix
      channels still sync when unshared; playing/standby state can name a hidden cue.
   - Build dir note: `build/windows-release` needed `cmake --preset windows-release --fresh
     -DCMAKE_PREFIX_PATH=C:/Qt/6.11.0/msvc2022_64 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl`
     (MSVC was updated to 14.52; a Swift clang on PATH gets picked otherwise). `collab_net` used a
     fixed UDP port inside a Windows-reserved range (54178–54477 here); now binds a free one.
-- **Unreleased on main** (2026-12-04, no bump — Matthew decides): **waveforms in the ACTIVE
+- **In 1.4.0** (built 2026-12-04): **waveforms in the ACTIVE
   strip.** Matthew: an optional toggle between the playbar and a live waveform with a playhead,
   shrinking with the number of tracks playing. `src/ui/ActiveCuesPanel.cpp`: `LiveWave` (anon
   namespace; envelope from `AudioFile::peaks()` over [trimIn, voice end], cached per width/range/

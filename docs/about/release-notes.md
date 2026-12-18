@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 1.4.0 (2026-12-18)
 
 ### New
 
@@ -57,6 +57,12 @@
   and never changes the panel's width or the window's minimum size.
 - An audio cue's file details stayed red after you had selected a cue whose
   file failed to load.
+- **Plays on in the Inspector.** In a shared show, a sound or video cue's
+  Inspector has a **Plays on** row, the same choice as right-click → Plays on.
+- **A guest no longer gives up on a file.** If saving a file from the host
+  failed (the disk was busy, or antivirus held the file for a moment), the
+  guest never asked for it again and the cue stayed silent. It now tries again
+  after 1, 2, 4 and 8 seconds.
 
 ## 1.3.5 (2026-12-03)
 
