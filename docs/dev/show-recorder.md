@@ -27,6 +27,41 @@ on Windows with any device WASAPI exposes, which is enough for tests.)
 3. **Virtual soundcheck** (after): play the stems back out of the same device
    to the console's USB returns.
 
+## Phase 2 in detail (Matthew, 2026-12-18)
+
+> "the point of this is that it can record separate stems but also that those stems are
+> automatically in one file that can be also separated back into stems inside quewi and
+> have our audio editor built into that."
+
+Contract: `src/record/RecordingSession.h`. Decisions:
+
+* **One file stays the source of truth.** Opening a take never rewrites the WAV. Every
+  change — stem names, gain, pan, mute, solo, colours, and audio-editor edits (trims,
+  fades, gain, effects, cut-outs) — is a non-destructive *mix* saved in the `.quewirec`
+  under `"mix"`, applied when playing or exporting. Undo/redo throughout.
+* **Nothing is decoded whole** (3 h × 32 stems = 66 GB as float). Playback streams from
+  the WAV; waveform lanes come from a peak cache `<take>.quewirec.peaks` (built in the
+  background on first open, reused after, rebuilt when stale). A stem is extracted to a
+  cached mono file only when opened in the audio editor or exported.
+* **The window** (File → Open Recording…, Tools → Recordings…, double-click a
+  `.quewirec`, the Record Show window's "Open last take"): a lane per stem (waveform,
+  name, colour, M/S, fader, pan, level meter), a timecode ruler, the GO/manual/dropout
+  markers as flags (click = jump; the marker list doubles as a cue index: "Q 23 ·
+  Defying Gravity"), transport (play/stop/loop selection, spacebar), drag a range across
+  the ruler, zoom from whole show to samples.
+* **Our audio editor, built in:** "Edit stem…" (double-click a lane, or a range on it)
+  opens quewi's audio editor on that stem/range; when it closes, its edits are stored on
+  the stem and shown on the lane (edited badge; "Revert stem").
+* **Separate back into stems:** Export → *Stems* (one mono BWF per stem, chosen stems,
+  whole take or the selection, edits applied or raw), *Mixdown* (stereo), *Multitrack*
+  (one poly BWF of chosen stems). Every export keeps timecode (TimeReference shifted to
+  the range), names, iXML, INFO and the markers inside the range. "Make a cue from the
+  selection" mixes a range to a file and adds an audio cue for it.
+* **Record-time option**: "Also save each channel as its own file"
+  (`RecorderSettings::alsoPerChannelFiles`), for engineers who want stems on disk straight
+  away; the one poly file is still written.
+* Phase 3 (virtual soundcheck) plays these stems back out to the desk's USB returns.
+
 ## Phase 1 in detail
 
 ### The file

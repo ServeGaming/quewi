@@ -63,6 +63,10 @@ struct RecorderSettings {
     QString        mtcPort;         // MIDI input port name (Mtc source)
 
     RecordingInfo info;
+
+    // Besides the one file with every stem, also write each channel to its own
+    // mono BWF ("<take> - <nn> <name>.wav", same timecode and markers).
+    bool alsoPerChannelFiles = false;
 };
 
 // A marker in the take.
