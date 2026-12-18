@@ -133,6 +133,7 @@ nav:
       - Matrix List (sound + lights): using-quewi/matrix-list.md
       - Collaboration (shared shows on the network): using-quewi/collaboration.md
       - Importing a QLab workspace: using-quewi/qlab-import.md
+      - Recording the show: using-quewi/show-recorder.md
 
   - Cue type reference:
       - Audio cue: cue-types/audio.md

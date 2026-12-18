@@ -1155,9 +1155,13 @@ void RecorderWindow::tick()
         for (int i = 0; i < m_rows.size(); ++i) m_rows[i].meter->setLevel(i < levels.size() ? levels[i] : 0.f);
     }
 
-    if (m_recording) {
+    // Live timecode while monitoring too (dim until Record), so the operator
+    // can see LTC / MTC arriving before the take starts.
+    if (m_recording || m_rec->isMonitoring()) {
         const QString tc = m_rec->currentTimecode();
         if (!tc.isEmpty() && tc != m_tc->text()) m_tc->setText(tc);
+    }
+    if (m_recording) {
         const QString el = clock(m_rec->elapsedSeconds());
         if (el != m_elapsed->text()) m_elapsed->setText(el);
         const QString written = tr("%1 written").arg(dataSize(m_rec->bytesWritten()));

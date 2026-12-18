@@ -355,7 +355,14 @@ private slots:
 
     void discoveryHearsBeacon()
     {
-        constexpr quint16 port = 54199;
+        // A port the OS says is free right now (a fixed one fell inside a
+        // range Windows had reserved on one PC, and the test failed there).
+        quint16 port = 0;
+        {
+            QUdpSocket probe;
+            QVERIFY(probe.bind(QHostAddress::AnyIPv4, 0));
+            port = probe.localPort();
+        }
         collab::CollabDiscovery disc;
         QVERIFY(disc.start(port));
         QSignalSpy changed(&disc, &collab::CollabDiscovery::hostsChanged);

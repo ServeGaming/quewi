@@ -4,6 +4,14 @@
 
 ### New
 
+- **Record the show.** **Tools → Record Show…** records every channel from
+  your console (over USB or Dante) into one Broadcast WAV, saved to any folder
+  you choose, such as an external SSD. It has timecode (time of day, free run,
+  LTC or MTC), named tracks, full metadata (BWF, iXML, INFO) and a marker at
+  every GO, plus a `.quewirec` session file, a marker CSV and a cue log.
+  Unfinished takes are repaired automatically.
+  [Recording the show →](../using-quewi/show-recorder.md)
+
 - **Hold Fade All to fade out and pause.** Press and hold **Fade All** and the
   music fades out and pauses, lights untouched. Fade All turns into **Fade In**,
   Pause turns into **Resume**, and both blink; press either to fade the music

@@ -11,6 +11,7 @@
 //   QT_QPA_PLATFORM=offscreen QT_QPA_FONTDIR=C:\Windows\Fonts
 //   QUEWI_RENDER_DIR=<folder> test_recorder_window renderForLooking
 
+#include "record/CaptureSource.h"
 #include "record/ShowRecorder.h"
 #include "ui/RecorderWindow.h"
 #include "ui/Theme.h"
@@ -26,6 +27,8 @@
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QtTest/QtTest>
+
+#include <cmath>
 
 using namespace quewi;
 using record::InputDevice;
@@ -93,7 +96,29 @@ void prepare(ui::RecorderWindow &w, const RecorderSettings &s)
 
 class TestRecorderWindow : public QObject {
     Q_OBJECT
+    QTemporaryDir m_settingsDir;
 private slots:
+    // The real engine, with the same made-up devices the window is shown,
+    // a fake capture source (a quiet tone on every channel) and settings in
+    // a throwaway ini — nothing plugged in or saved is touched.
+    void init()
+    {
+        record::testing::resetHooks();
+        auto &h = record::testing::hooks();
+        h.useDevices = true;
+        h.devices = devices();
+        h.settingsFile = m_settingsDir.filePath(QStringLiteral("recorder.ini"));
+        h.sourceFactory = [] {
+            return std::make_unique<record::FakeCaptureSource>(
+                128, [](float *out, qint64 start, qint64 frames, int channels) {
+                    for (qint64 f = 0; f < frames; ++f)
+                        for (int c = 0; c < channels; ++c)
+                            out[f * channels + c] = 0.1f * float(std::sin(double(start + f) * 0.05 * (c + 1)));
+                });
+        };
+    }
+    void cleanup() { record::testing::resetHooks(); }
+
     void picksTheConsoleNotTheMicrophone()
     {
         QTemporaryDir dir;

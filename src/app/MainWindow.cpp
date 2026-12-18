@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "GoEngine.h"
+#include "record/ShowRecorder.h"
 #include "License.h"
 #include "core/Features.h"
 #include "UpdateChecker.h"
@@ -931,6 +932,7 @@ void MainWindow::buildMenus()
                          QKeySequence(QStringLiteral("Ctrl+1")),
                          this, &MainWindow::showOscMonitor);
     setupCollab(toolsMenu);
+    setupShowRecorder(toolsMenu);
     {
         auto *actMenu = toolsMenu->addAction(tr("&Command menu…"), this, &MainWindow::showCommandPalette);
         m_shortcuts->registerAction(QStringLiteral("commandmenu.open"), tr("Command menu (search)"),
@@ -3959,6 +3961,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->accept();
         return;
     }
+    // Recording the show: ask first, and stop cleanly so the file is whole.
+    if (!confirmStopRecordingOnClose()) { event->ignore(); return; }
     // A guest's show lives on the host: closing just leaves (nothing to save
     // here). Hosting stops with the window.
     if (collabGuestJoined()) {

@@ -25,6 +25,8 @@ class QPushButton;
 class QDockWidget;
 class QSplitter;
 class QStackedWidget;
+class QTimer;
+class QToolButton;
 class QMenu;
 class QDragEnterEvent;
 class QDragMoveEvent;
@@ -35,12 +37,13 @@ class QUrl;
 
 namespace quewi::core { class Workspace; class CueList; class CueListModel; }
 namespace quewi::cues { class Cue; }
-namespace quewi::ui   { class DeskTakeRecorder; class AudioEditorWindow; class VideoEditorWindow; class ActiveCuesPanel; class CartView; class MixView; class CueListView; class Inspector; class ShortcutManager; class TransportBar; class OscMonitor; class ScriptWindow; class ShowModeView; class LightingPanel; class MatrixView; }
+namespace quewi::ui   { class RecorderWindow; class DeskTakeRecorder; class AudioEditorWindow; class VideoEditorWindow; class ActiveCuesPanel; class CartView; class MixView; class CueListView; class Inspector; class ShortcutManager; class TransportBar; class OscMonitor; class ScriptWindow; class ShowModeView; class LightingPanel; class MatrixView; }
 namespace quewi::osc  { class OscEngine; class EosFeedback; class EosCueLists; }
 namespace quewi::audio { class AudioEngine; class AudioCue; }
 namespace quewi::lighting { class LightingEngine; }
 namespace quewi::video { class VideoEngine; class VideoCue; }
 namespace quewi::midi  { class MidiEngine; class MidiInputEngine; }
+namespace quewi::record { class ShowRecorder; }
 namespace quewi::collab { class CollabHost; class CollabGuest; class CollabDiscovery; }
 namespace quewi::ui   { class CollabDialog; class CollabPanel; class HistoryPanel; class NameChip; }
 namespace quewi::collab { class WorkspaceMirror; }
@@ -286,6 +289,17 @@ private:
     ui::HistoryPanel *m_historyPanel = nullptr;
     QDockWidget      *m_historyDock = nullptr;
     std::unique_ptr<collab::WorkspaceMirror> m_historyMirror;   // history when not in a session
+    // Show Recorder (MainWindowShowRecord.cpp): Tools → Record Show…, the REC
+    // chip, a marker at every GO / Panic / Fade All, /quewi/record/* OSC.
+    void setupShowRecorder(QMenu *toolsMenu);
+    void showRecorderWindow();
+    void recordMarkerForCue(cues::Cue *cue);
+    void refreshRecChip();
+    bool confirmStopRecordingOnClose();
+    std::unique_ptr<record::ShowRecorder> m_showRecorder;
+    QPointer<ui::RecorderWindow> m_recorderWindow;
+    QToolButton *m_recChip = nullptr;
+    QTimer      *m_recChipTimer = nullptr;
     // Collaboration (MainWindowCollab.cpp).
     void setupCollab(QMenu *toolsMenu);
     void ensureCollabHost();

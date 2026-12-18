@@ -7,6 +7,7 @@ set(QUEWI_APP_SOURCES
     MainWindowCollab.cpp
     MainWindowQLab.cpp
     MainWindowPeople.cpp
+    MainWindowShowRecord.cpp
     MainWindowTour.cpp
     License.cpp
     License.h
@@ -47,6 +48,7 @@ endif()
 target_link_libraries(quewi PRIVATE
     monocypher
     quewi_collab
+    quewi_record
     Qt6::Widgets
     Qt6::Network
     Qt6::Multimedia

@@ -816,6 +816,36 @@ offered or deleted. Stray locks with no journal are tidied if stale.
 
 ## Release history (what each shipped)
 
+- **IN FLIGHT 2026-12-18 — Matthew: "do a big release when the UI fixes and everything else are
+  done"** (that is his OK to bump + tag once all of these are merged and tested together):
+  1. **Show Recorder phase 1** — MERGED. Engine `src/record/` (Opus): BWF/RF64 + bext + iXML +
+     INFO + cue/adtl markers, sidecars `.quewirec`/.csv/.txt, timecode TOD/free-run/LTC/MTC (LTC
+     at 50/59.94/60 carried as frame pairs), capture on its own thread → SPSC ring → writer
+     thread, header patched every 2 s, recovery via `.quewirec.lock`, low disk 15 min / stop at
+     1 GB. Window `src/ui/RecorderWindow` (Fable). App: `src/app/MainWindowShowRecord.cpp` —
+     Tools → Record Show…, ● REC chip, markers on GO/Panic/Fade All, OSC
+     `/quewi/record/start|stop|marker`, `/quewi/query/record`, close-while-recording guard,
+     recovery at launch; e2e hooks QUEWI_RECORD_FAKE=<ch> + QUEWI_RECORD_SETTINGS +
+     `/quewi/test/recordSetup`. Tests: record_timecode/formats, show_recorder, recorder_window
+     (real engine via `record::testing::hooks()`), e2e `tests/e2e/show_recorder.py` 15/15.
+     Design `docs/dev/show-recorder.md`; user page `docs/using-quewi/show-recorder.md`.
+     Decided: recordings are NOT in the .quewi; .wav + `.quewirec` (phase 2 opens it).
+     **Untested: any real device** (first: Matthew's DM7 over USB into his MacBook; the
+     engineer's A&H on a Mac); Windows >2ch needs ASIO (not built); DAW import of markers.
+     Next phases: 2 = manage (stem mixer, export), 3 = virtual soundcheck.
+  2. **Hold Fade All → fade & pause** — MERGED (Sonnet). Prefs `transport/holdFadePause` (default
+     on), `transport/fadePauseSeconds`; GoEngine fadeOutAndPause/fadeInAndResume; OSC
+     /quewi/fadePause|fadeResume, /quewi/query/transport; e2e `tests/e2e/fade_pause.py`.
+  3. **Inspector** — Fable agent in a worktree: long-name resize glitch root-cause fix (ship
+     separately) + a New design switchable in View → Inspector Design (default Classic). Matthew
+     wants to SEE the new design (send PNGs) before deciding; if he likes it, purge Classic.
+  4. **Collaboration part 3** — Opus agent in a worktree: guest GO fires the guest's own next
+     cue; share only chosen lists; per-cue "Plays on" (context menu + `ui::PlaysOnPicker` to wire
+     into the Inspector after #3 lands).
+  - Build dir note: `build/windows-release` needed `cmake --preset windows-release --fresh
+    -DCMAKE_PREFIX_PATH=C:/Qt/6.11.0/msvc2022_64 -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl`
+    (MSVC was updated to 14.52; a Swift clang on PATH gets picked otherwise). `collab_net` used a
+    fixed UDP port inside a Windows-reserved range (54178–54477 here); now binds a free one.
 - **Unreleased on main** (2026-12-04, no bump — Matthew decides): **waveforms in the ACTIVE
   strip.** Matthew: an optional toggle between the playbar and a live waveform with a playhead,
   shrinking with the number of tracks playing. `src/ui/ActiveCuesPanel.cpp`: `LiveWave` (anon
