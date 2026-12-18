@@ -1,5 +1,16 @@
 # Release notes
 
+## Unreleased
+
+### Fixed
+
+- **Dropping a show recording made with quewi 1.4.0 onto quewi could crash
+  it.** 1.4.0 wrote a slightly wrong header into its recordings, and the media
+  decoder quewi used for audio files crashed on it. quewi now reads WAV files
+  itself, without the media decoder, so those recordings (and any other WAV)
+  load normally. A WAV quewi can't make sense of now says so instead of being
+  passed on.
+
 ## 1.4.0 (2026-12-18)
 
 ### New

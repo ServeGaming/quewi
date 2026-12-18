@@ -3,6 +3,8 @@ add_library(quewi_audio STATIC
     AudioFile.cpp
     SampleStore.h
     SampleStore.cpp
+    WavReader.h
+    WavReader.cpp
     AudioEngine.h
     AudioEngine.cpp
     AudioCue.h

@@ -16,6 +16,7 @@
 #include "audio/AudioFile.h"
 #include "record/BwfFile.h"
 #include "record/CaptureSource.h"
+#include "record/FmtRepair.h"
 #include "record/ShowRecorder.h"
 #include "record/Timecode.h"
 
@@ -1562,6 +1563,7 @@ struct RecordingSession::Impl {
     TakeMeta meta;
     QString wav, side;
     bool sideExists = false;
+    bool fmtRepair = false;       // a 1.4.0 take with the bad fmt GUID (FmtRepair.h)
     QVector<StemMix> stems;
     QUndoStack undo;
 
@@ -1853,6 +1855,7 @@ bool RecordingSession::open(const QString &path, QString *error)
     d->wav = wav;
     d->side = side;
     d->sideExists = haveSide;
+    d->fmtRepair = fmtNeedsRepair(wav);   // only noted: the WAV isn't touched
     d->stems.clear();
     for (int i = 0; i < l.channels; ++i) {
         StemMix s;
@@ -1926,6 +1929,7 @@ void RecordingSession::close()
     d->wav.clear();
     d->side.clear();
     d->sideExists = false;
+    d->fmtRepair = false;
     d->undo.clear();
     d->undo.setClean();
     if (wasPlaying) emit playingChanged(false);
@@ -1933,6 +1937,7 @@ void RecordingSession::close()
 }
 
 bool RecordingSession::isOpen() const { return d->isOpen; }
+bool RecordingSession::needsFmtRepair() const { return d->fmtRepair; }
 QString RecordingSession::wavPath() const { return d->wav; }
 QString RecordingSession::sidecarPath() const { return d->side; }
 const TakeMeta &RecordingSession::meta() const { return d->meta; }

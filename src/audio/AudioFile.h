@@ -7,11 +7,14 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 class QAudioDecoder;
 
 namespace quewi::audio {
+
+namespace wav { struct Layout; }
 
 // Immutable snapshot of a decoded PCM buffer + its metadata. Published
 // atomically via AudioFile::snapshot() so the audio mixer can hold a
@@ -37,6 +40,11 @@ struct AudioBufferSnapshot {
 // asynchronous: kick it off with `load(path)`, listen for `stateChanged`
 // or query `state()`. The decoded buffer and the peak overview are
 // safe to read once state == Loaded.
+//
+// Uncompressed WAV (RIFF/RF64/BWF, PCM or float — see WavReader.h) is read
+// by quewi itself on a worker thread; everything else goes to QAudioDecoder.
+// A WAV whose header makes no sense fails here and is never handed to the
+// decoder (Qt's FFmpeg plugin can crash on those).
 //
 // Peak overview: one peak (max-abs amplitude) per `kPeakBlock` source
 // samples per channel. Used by the waveform widget — cheap to render
@@ -100,6 +108,11 @@ public:
     void reverseSamples();
     void normaliseSamples(float targetPeak = 0.891f); // -1 dBFS
 
+    // True when the last load() went through quewi's own WAV reader.
+    bool decodedNatively() const { return m_native; }
+    // Test seam: how many times any AudioFile has started a QAudioDecoder.
+    static int qtDecoderStarts();
+
 signals:
     void stateChanged(State s);
 
@@ -109,7 +122,24 @@ private slots:
     void onError();
 
 private:
+    struct NativeJob;
+
     void setState(State s);
+    void startQtDecoder();
+    // quewi's WAV reader: the worker thread, and its results back on our thread.
+    void startNative();
+    void stopNative();
+    static void runNative(AudioFile *self, std::shared_ptr<NativeJob> job, quint64 gen,
+                          QString path);
+    void onNativeHeader(quint64 gen, const wav::Layout &l);
+    void onNativeChunk(quint64 gen, const std::vector<float> &interleaved, qint64 frames);
+    void onNativeDone(quint64 gen, const QString &error);
+    // Shared by both decoders.
+    bool reserveFor(size_t samples);
+    float *appendSpace(size_t samples);
+    void publishProgress();
+    void finishDecode();
+    void failDecode(const QString &error);
     void buildPeaksIncrementally(qint64 newFramesEnd);
     void publishSnapshot();
     void clearSnapshot();
@@ -134,6 +164,10 @@ private:
     QString                        m_error;
 
     std::unique_ptr<QAudioDecoder> m_decoder;
+    std::shared_ptr<NativeJob>     m_job;
+    std::thread                    m_worker;
+    quint64                        m_loadGen = 0;   // results from an older load are dropped
+    bool                           m_native = false;
     int                            m_sampleRate = 0;
     int                            m_channelCount = 0;
     qint64                         m_frameCount = 0;
