@@ -57,7 +57,38 @@ AudioEditorWindow::AudioEditorWindow(audio::AudioCue *cue, QWidget *parent)
     resize(1280, 720);
     setAttribute(Qt::WA_DeleteOnClose);
 
-    m_model    = std::make_unique<audio::AudioEditorModel>(this);
+    m_model    = std::shared_ptr<audio::AudioEditorModel>(new audio::AudioEditorModel(this));
+
+    // Restore the saved multitrack session if the cue carries one; otherwise
+    // derive a fresh single-track session from the cue's file. This is what
+    // makes region splits, gains, fades and multi-track layout survive
+    // closing and reopening the editor (and a show save/load).
+    QString filePath = cue ? cue->filePath() : QString();
+    if (cue && !cue->editorModelJson().isEmpty())
+        m_model->fromJson(cue->editorModelJson());
+    else
+        m_model->initFromFile(filePath, 48000);
+
+    setUpSession(filePath);
+}
+
+AudioEditorWindow::AudioEditorWindow(std::shared_ptr<audio::AudioEditorModel> model, const QString &title,
+                                     QWidget *parent)
+    : QMainWindow(parent), m_modelOnly(true), m_title(title), m_model(std::move(model))
+{
+    setWindowTitle(title.isEmpty() ? tr("Audio Editor") : tr("Audio Editor — %1").arg(title));
+    resize(1280, 720);
+    setAttribute(Qt::WA_DeleteOnClose);
+    if (!m_model) m_model = std::make_shared<audio::AudioEditorModel>();
+
+    QString filePath;
+    if (m_model->trackCount() > 0 && !m_model->track(0)->regions().empty())
+        if (auto file = m_model->track(0)->regions().front().sourceFile) filePath = file->path();
+    setUpSession(filePath);
+}
+
+void AudioEditorWindow::setUpSession(const QString &filePath)
+{
     m_renderer = std::make_unique<audio::AudioEditorRenderer>(m_model.get(), this);
     // Stop the live preview before any track is freed — the LiveEffectDevice
     // reads the track's effects on the audio thread (m_sink->stop() is
@@ -71,16 +102,6 @@ AudioEditorWindow::AudioEditorWindow(audio::AudioCue *cue, QWidget *parent)
     // synchronous, so the audio callback can't be in flight when it returns.
     connect(m_model.get(), &audio::AudioEditorModel::effectsAboutToChange,
             this, [this] { if (m_isPlaying) stopPlayback(); });
-
-    // Restore the saved multitrack session if the cue carries one; otherwise
-    // derive a fresh single-track session from the cue's file. This is what
-    // makes region splits, gains, fades and multi-track layout survive
-    // closing and reopening the editor (and a show save/load).
-    QString filePath = cue ? cue->filePath() : QString();
-    if (cue && !cue->editorModelJson().isEmpty())
-        m_model->fromJson(cue->editorModelJson());
-    else
-        m_model->initFromFile(filePath, 48000);
 
     // Adopt the source file's sample rate once it finishes loading, so the
     // ruler/timeline measure time correctly and playback isn't sped-up.
@@ -318,7 +339,7 @@ void AudioEditorWindow::buildCentral() {
     vl->setSpacing(0);
 
     // ── Header strip ─────────────────────────────────────────────────
-    const auto header = makeEditorHeader(tr("AUDIO CUE"), central);
+    const auto header = makeEditorHeader(m_modelOnly ? tr("STEM") : tr("AUDIO CUE"), central);
     m_headerNumber = header.number;
     m_headerName   = header.name;
     m_headerMeta   = header.meta;
@@ -671,15 +692,20 @@ void AudioEditorWindow::sendPreviewEvents(const std::vector<audio::TriggerEvent>
 
 void AudioEditorWindow::updateHeader() {
     if (!m_headerNumber) return; // header not built yet
-    if (!m_cue) {
+    if (!m_cue && !m_modelOnly) {
         m_headerNumber->setText(QStringLiteral("—"));
         m_headerName->setText(QStringLiteral("—"));
         m_headerMeta->setText(QString());
         return;
     }
-    m_headerNumber->setText(QString::number(m_cue->number(), 'f', 2));
-    const auto name = m_cue->name().isEmpty() ? m_cue->typeName() : m_cue->name();
-    m_headerName->setText(name);
+    if (m_cue) {
+        m_headerNumber->setText(QString::number(m_cue->number(), 'f', 2));
+        const auto name = m_cue->name().isEmpty() ? m_cue->typeName() : m_cue->name();
+        m_headerName->setText(name);
+    } else {
+        m_headerNumber->setText(QStringLiteral("—"));
+        m_headerName->setText(m_title.isEmpty() ? QStringLiteral("—") : m_title);
+    }
 
     // Format readout from the first loaded source file, if any.
     QString meta;
@@ -971,6 +997,12 @@ void AudioEditorWindow::closeEvent(QCloseEvent *e) {
     // tracks, gains, fades AND the effects rack round-trip on reopen and
     // across show save/load. (Effects-only edits used to be dropped here.)
     m_syncTimer.stop();
+    if (m_modelOnly) {
+        // No cue and no file it plays: the owner keeps the edits.
+        e->accept();
+        emit editingFinished(m_model);
+        return;
+    }
     if (m_cue && (m_model->isDirty() || m_model->effectsDirty()))
         syncSessionToCue();
     if (!promptSaveIfDirty()) { e->ignore(); return; }

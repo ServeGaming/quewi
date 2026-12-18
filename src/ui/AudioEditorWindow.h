@@ -53,7 +53,16 @@ class AudioEditorWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit AudioEditorWindow(audio::AudioCue *cue, QWidget *parent = nullptr);
+    // Without a cue: edit `model` (e.g. one stem of a show recording,
+    // record::RecordingSession::openStemInEditor). Nothing is written anywhere
+    // by the window; when it closes it emits editingFinished(model) so the
+    // owner can keep the edits (RecordingSession::commitStemEdits).
+    AudioEditorWindow(std::shared_ptr<audio::AudioEditorModel> model, const QString &title,
+                      QWidget *parent = nullptr);
     ~AudioEditorWindow() override;
+
+    // The session being edited.
+    std::shared_ptr<audio::AudioEditorModel> model() const { return m_model; }
 
     // Lighting triggers. ws feeds the Fire-cue picker, undo takes the edits
     // (null = edit the cue directly), midiPorts fills the MIDI / MSC port lists.
@@ -87,6 +96,9 @@ signals:
     // The Lighting tab's "Change…" next to the desk line: open Preferences →
     // Lighting.
     void lightingDeskSettingsRequested();
+    // Cue-less mode only: the window is closing — keep the edits now
+    // (the model stays valid while the caller holds model()).
+    void editingFinished(std::shared_ptr<quewi::audio::AudioEditorModel> model);
 
 public slots:
     // A trigger fired (live show or preview): flash its row and marker.
@@ -144,8 +156,15 @@ private:
     // cue from the main window with the editor still open plays the new rack.
     QTimer       m_syncTimer;
 
+    // Everything after the model exists (both constructors).
+    void setUpSession(const QString &filePath);
+
     QPointer<audio::AudioCue>        m_cue;
-    std::unique_ptr<audio::AudioEditorModel>    m_model;
+    // Cue-less mode (the model was handed in): no cue to save into, no
+    // "bounce for playback?" on close; editingFinished instead.
+    bool                             m_modelOnly = false;
+    QString                          m_title;
+    std::shared_ptr<audio::AudioEditorModel>    m_model;
     std::unique_ptr<audio::AudioEditorRenderer> m_renderer;
 
     // Central widgets
