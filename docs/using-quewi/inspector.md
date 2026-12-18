@@ -34,6 +34,28 @@ Its contents always fit that width: on a narrow panel (below about
 wrap onto a second line. A long cue name, file name or path is cut
 short with "…"; hover over it to read all of it.
 
+### Two designs: Classic and New
+
+**View → Inspector Design** switches the Inspector between two looks.
+Both have the same fields and do the same things. quewi remembers
+your choice, and you can switch at any time, with a show open.
+
+- **Classic** is the Inspector described above. It is the default.
+- **New** is easier to read at a glance in a dark booth:
+    - A header shows the cue type, the cue number in large type and the
+      cue name beside it (on up to two lines). The cue's colour runs down
+      its left edge. A **DISARMED** tag appears when the cue is disarmed.
+    - The common fields take three rows: number and name, pre- and
+      post-wait, continue mode and **Armed**.
+    - Every label sits in one column of the same width, so the fields
+      line up down the whole panel.
+    - The type-specific sections come next, each under a plain heading,
+      with the values you look for most (waits, level, fades, targets,
+      the file's name) in larger type.
+    - **Notes** are last, across the full width of the panel.
+
+Switching design docks any section you have torn off.
+
 ### Tearing off a section
 
 Each type-specific section (Audio, Fade, Light, Visual, a

@@ -277,6 +277,15 @@ private:
     void importQLabWorkspace();
     // The import itself (no dialogs): summary text for the user, or an error.
     bool importQLabFrom(const QString &path, QString *summary, QString *error);
+    // The Inspector's two designs (MainWindowInspector.cpp): "classic" / "new".
+    // Switching makes a fresh Inspector and puts it in the same dock.
+    static QString savedInspectorDesign();              // QSettings ui/inspectorDesign
+    QString inspectorDesign() const;
+    void setInspectorDesign(const QString &design, bool remember);
+    void setupInspectorDesignMenu(QMenu *viewMenu);
+    void wireInspector();
+    QAction *m_actInspectorClassic = nullptr;
+    QAction *m_actInspectorNew = nullptr;
     // Who's who (MainWindowPeople.cpp): name chip, Edit History, roles.
     void setupPeople(QMenu *viewMenu);
     void refreshNameChip();

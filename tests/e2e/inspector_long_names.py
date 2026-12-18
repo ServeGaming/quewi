@@ -84,7 +84,14 @@ try:
     worst = {}
     for design in designs:
         if has_designs:
-            r.ask("/quewi/test/inspectorDesign", "/quewi/test/reply/inspectorDesign", design); time.sleep(0.5)
+            # Switching design (View -> Inspector Design) keeps the panel's width.
+            r.send("/quewi/cue/select", 1.0); set_width(400)
+            before = metrics()
+            now = r.ask("/quewi/test/inspectorDesign", "/quewi/test/reply/inspectorDesign", design); time.sleep(0.6)
+            after = metrics()
+            if not now or now[0] != design: failed.append(f"couldn't switch the Inspector to {design} ({now})")
+            if before and after and before["dock"] != after["dock"]:
+                failed.append(f"switching to {design} changed the Inspector {before['dock']} -> {after['dock']}")
         for floating in (0, 1):
             r.send("/quewi/test/inspectorFloat", floating); time.sleep(0.6)
             for win in ((1280, 800), (1440, 900)):

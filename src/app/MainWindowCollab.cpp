@@ -873,6 +873,25 @@ void MainWindow::registerTestHooks()
             if (m_inspectorDock) m_inspectorDock->setFloating(on);
         }, Qt::QueuedConnection);
     });
+    // [s "classic"|"new"] switches the Inspector's design (as View → Inspector
+    // Design does, but without remembering it: a test must not change the
+    // operator's own setting). Replies /quewi/test/reply/inspectorDesign s.
+    m_oscEngine->subscribe(QStringLiteral("/quewi/test/inspectorDesign"), [this](const osc::Message &m) {
+        osc::Destination to;
+        to.host = m_oscEngine->lastSenderHost();
+        to.port = m_oscEngine->lastSenderPort();
+        to.transport = osc::Destination::Udp;
+        QString want;
+        if (!m.args.empty() && std::holds_alternative<QString>(m.args[0].value))
+            want = std::get<QString>(m.args[0].value);
+        QMetaObject::invokeMethod(this, [this, to, want] {
+            if (!want.isEmpty()) setInspectorDesign(want, false);
+            osc::Message r;
+            r.address = QStringLiteral("/quewi/test/reply/inspectorDesign");
+            r.args = { osc::Argument::s(inspectorDesign()) };
+            m_oscEngine->sendReply(to, r);
+        }, Qt::QueuedConnection);
+    });
     // [i w, i h] resizes the floating Inspector window.
     m_oscEngine->subscribe(QStringLiteral("/quewi/test/inspectorFloatSize"), [this](const osc::Message &m) {
         if (m.args.size() < 2 || !std::holds_alternative<qint32>(m.args[0].value)

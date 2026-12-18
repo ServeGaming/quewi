@@ -734,7 +734,10 @@ void MainWindow::buildLayout()
     // or hide it entirely (operator-only desk). The dock state is
     // persisted in QSettings via saveState/restoreState, so the
     // layout survives restarts.
-    m_inspector = new ui::Inspector(this);
+    // Classic unless View → Inspector Design says otherwise (MainWindowInspector.cpp).
+    m_inspector = new ui::Inspector(this, savedInspectorDesign() == QLatin1String("new")
+                                              ? ui::Inspector::Design::New
+                                              : ui::Inspector::Design::Classic);
     m_inspectorDock = new QDockWidget(tr("Inspector"), this);
     m_inspectorDock->setObjectName(QStringLiteral("inspectorDock"));
     m_inspectorDock->setWidget(m_inspector);
@@ -795,21 +798,13 @@ void MainWindow::buildLayout()
 
     setCentralWidget(central);
 
+    // Through the window, not straight to the Inspector: switching the
+    // Inspector's design makes a new one (setInspectorDesign).
     connect(m_cueListView, &ui::CueListView::currentCueChanged,
-            m_inspector,   &ui::Inspector::setCue);
+            this, [this](cues::Cue *cue) { if (m_inspector) m_inspector->setCue(cue); });
     connect(m_cueListView, &ui::CueListView::currentCueChanged,
             this, [this](cues::Cue *) { onSelectionChanged(); });
-    // Video cue soundtrack: "Edit sound…" and video ↔ audio conversion.
-    connect(m_inspector, &ui::Inspector::editSoundRequested,
-            this, [this](audio::AudioCue *sound) { openAudioEditor(sound); });
-    connect(m_inspector, &ui::Inspector::editVideoRequested,
-            this, [this](video::VideoCue *vc) { openVideoEditor(vc); });
-    connect(m_inspector, &ui::Inspector::editLightTriggersRequested, this,
-            [this](audio::AudioCue *sound) {
-                if (auto *editor = openAudioEditor(sound)) editor->showLightingTab();
-            });
-    connect(m_inspector, &ui::Inspector::convertCueRequested,
-            this, &MainWindow::convertCue, Qt::QueuedConnection);   // off the Inspector's stack
+    wireInspector();   // what the Inspector asks the window for (MainWindowInspector.cpp)
     connect(m_cueListView, &ui::CueListView::goRequested,
             this, &MainWindow::requestLocalGo);
     connect(m_cueListView, &ui::CueListView::filesDropped, this,
@@ -1005,6 +1000,7 @@ void MainWindow::buildMenus()
         insp->setText(tr("&Inspector panel"));
         insp->setShortcut(QKeySequence(QStringLiteral("Ctrl+I")));
         viewMenu->addAction(insp);
+        setupInspectorDesignMenu(viewMenu);   // Inspector Design → Classic / New
     }
     if (m_lightingDock) {
         auto *light = m_lightingDock->toggleViewAction();
@@ -2958,7 +2954,8 @@ void MainWindow::detachCueListTab(int idx)
             }
             view->setPlayheadPastEnd();
         });
-        connect(view, &ui::CueListView::currentCueChanged, m_inspector, &ui::Inspector::setCue);
+        connect(view, &ui::CueListView::currentCueChanged,
+                this, [this](cues::Cue *cue) { if (m_inspector) m_inspector->setCue(cue); });
         connect(view, &ui::CueListView::filesDropped, this,
                 [this, list](const QList<QUrl> &urls, int row) {
                     insertCuesFromUrls(urls, row, list);

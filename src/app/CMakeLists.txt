@@ -9,6 +9,7 @@ set(QUEWI_APP_SOURCES
     MainWindowQLab.cpp
     MainWindowPeople.cpp
     MainWindowShowRecord.cpp
+    MainWindowInspector.cpp
     MainWindowTour.cpp
     License.cpp
     License.h

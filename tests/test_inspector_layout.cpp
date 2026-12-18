@@ -1,6 +1,11 @@
 #include <QTest>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QUndoStack>
 #include <QScrollArea>
 
 #include "audio/AudioCue.h"
@@ -77,14 +82,18 @@ private slots:
     // 500 px, and what was past the panel's edge couldn't be reached.
     void nothingSticksOutPastThePanel_data()
     {
+        QTest::addColumn<bool>("newDesign");
         QTest::addColumn<QString>("type");
         QTest::addColumn<int>("width");
-        for (const char *t : { "audio", "video", "group", "fade", "memo" })
-            for (int w : { 280, 300, 360, 420, 560 })
-                QTest::addRow("%s at %d px", t, w) << QString::fromLatin1(t) << w;
+        for (bool nd : { false, true })
+            for (const char *t : { "audio", "video", "group", "fade", "memo" })
+                for (int w : { 280, 300, 360, 420, 560 })
+                    QTest::addRow("%s: %s at %d px", nd ? "new" : "classic", t, w)
+                        << nd << QString::fromLatin1(t) << w;
     }
     void nothingSticksOutPastThePanel()
     {
+        QFETCH(bool, newDesign);
         QFETCH(QString, type);
         QFETCH(int, width);
         const QString longName = QStringLiteral("01 - Overture (Full Orchestra, Final Mix, Revised for the "
@@ -107,7 +116,8 @@ private slots:
         other->setField(QStringLiteral("name"), longName);
         list->insertCue(list->cueCount(), std::move(other));
 
-        ui::Inspector inspector;
+        ui::Inspector inspector(nullptr, newDesign ? ui::Inspector::Design::New
+                                                   : ui::Inspector::Design::Classic);
         inspector.setWorkspace(&ws);
         inspector.resize(width, 700);
         inspector.show();
@@ -127,6 +137,76 @@ private slots:
             QVERIFY2(right <= edge, qPrintable(QStringLiteral("%1 %2 ends at %3 px, the panel at %4 px")
                                                    .arg(QString::fromLatin1(w->metaObject()->className()),
                                                         w->objectName()).arg(right).arg(edge)));
+        }
+        inspector.setCue(nullptr);
+    }
+
+    // The New design moves the common fields into new rows. They must still be
+    // the same live controls: edits reach the cue through the undo stack.
+    void bothDesignsEditTheCue_data()
+    {
+        QTest::addColumn<bool>("newDesign");
+        QTest::newRow("classic") << false;
+        QTest::newRow("new") << true;
+    }
+    void bothDesignsEditTheCue()
+    {
+        QFETCH(bool, newDesign);
+        core::Workspace ws;
+        auto *list = ws.cueLists().empty()
+                   ? ws.addCueList(std::make_unique<core::CueList>(QStringLiteral("Main")))
+                   : ws.cueLists().front().get();
+        auto owned = std::make_unique<audio::AudioCue>();
+        owned->setField(QStringLiteral("name"), QStringLiteral("Overture"));
+        owned->setField(QStringLiteral("number"), 12.5);
+        auto *cue = owned.get();
+        list->insertCue(list->cueCount(), std::move(owned));
+
+        ui::Inspector inspector(nullptr, newDesign ? ui::Inspector::Design::New
+                                                   : ui::Inspector::Design::Classic);
+        QCOMPARE(inspector.design() == ui::Inspector::Design::New, newDesign);
+        inspector.setWorkspace(&ws);
+        inspector.resize(420, 700);
+        inspector.show();
+        inspector.setCue(cue);
+        QCoreApplication::processEvents();
+
+        QLineEdit *name = nullptr;
+        for (auto *e : inspector.findChildren<QLineEdit *>())
+            if (e->text() == QLatin1String("Overture") && !e->isReadOnly()) name = e;
+        QVERIFY(name && name->isVisibleTo(&inspector));
+        name->setText(QStringLiteral("Overture (reprise)"));
+        emit name->editingFinished();
+        QCOMPARE(cue->name(), QStringLiteral("Overture (reprise)"));
+        ws.undoStack()->undo();
+        QCOMPARE(cue->name(), QStringLiteral("Overture"));
+        QCOMPARE(name->text(), QStringLiteral("Overture"));
+
+        QCheckBox *armed = nullptr;
+        for (auto *c : inspector.findChildren<QCheckBox *>())
+            if (c->text() == QLatin1String("Armed")) armed = c;
+        QVERIFY(armed && armed->isVisibleTo(&inspector) && armed->isChecked());
+        armed->click();
+        QVERIFY(!cue->isArmed());
+
+        auto *notes = inspector.findChild<QPlainTextEdit *>();
+        QVERIFY(notes && notes->isVisibleTo(&inspector));
+        notes->setPlainText(QStringLiteral("Wait for the SM"));
+        QCOMPARE(cue->notes(), QStringLiteral("Wait for the SM"));
+
+        // The type label is still there for anything that looks it up, and
+        // the New design's header says the same things, larger.
+        auto *type = inspector.findChild<QLabel *>(QStringLiteral("typeLabel"));
+        QVERIFY(type);
+        QCOMPARE(type->text(), cue->typeName());
+        if (newDesign) {
+            QCOMPARE(inspector.findChild<QLabel *>(QStringLiteral("ndNumber"))->text(), QStringLiteral("12.5"));
+            QCOMPARE(inspector.findChild<QLabel *>(QStringLiteral("ndName"))->text(), QStringLiteral("Overture"));
+            QCOMPARE(inspector.findChild<QLabel *>(QStringLiteral("ndBadge"))->text(), QStringLiteral("AUDIO"));
+            QVERIFY(inspector.findChild<QLabel *>(QStringLiteral("ndState"))->isVisibleTo(&inspector));   // disarmed
+        } else {
+            QVERIFY(!inspector.findChild<QLabel *>(QStringLiteral("ndNumber")));
+            QVERIFY(type->isVisibleTo(&inspector));
         }
         inspector.setCue(nullptr);
     }

@@ -35,6 +35,7 @@ class QTableWidget;
 
 namespace quewi::ui {
 
+class ElidedLabel;
 class WaveformWidget;
 class StageView;
 class VideoScrubber;
@@ -45,8 +46,15 @@ class VideoScrubber;
 class Inspector : public QWidget {
     Q_OBJECT
 public:
-    explicit Inspector(QWidget *parent = nullptr);
+    // Two looks for the same controls (View → Inspector Design). Classic is
+    // the original; New re-dresses it (InspectorNewDesign.cpp). Chosen when
+    // the Inspector is made: MainWindow makes a fresh one to switch.
+    enum class Design { Classic, New };
+
+    explicit Inspector(QWidget *parent = nullptr, Design design = Design::Classic);
     ~Inspector() override;
+
+    Design design() const { return m_design; }
 
     void setWorkspace(core::Workspace *workspace);
     void setAudioEngine(audio::AudioEngine *engine);
@@ -187,6 +195,24 @@ private:
     void updateNarrowMode();
     bool m_narrow = false;
     int  m_narrowBelow = 380;
+
+    // ── New design ─────────────────────────────────────────────────────
+    // Everything the New look adds lives in InspectorNewDesign.cpp: it takes
+    // the widgets the constructor built and re-dresses them (a header with
+    // the cue's number and name, one label column, flat sections, bigger
+    // type for the values that matter). Classic never runs any of it.
+    void applyNewDesign();              // once, at the end of the constructor
+    void refreshNewDesign();            // after every rebuild()
+    void newDesignLabelColumn();        // on a wide <-> narrow change
+    Design       m_design = Design::Classic;
+    QWidget     *m_ndHeader     = nullptr;
+    QLabel      *m_ndBadge      = nullptr;   // "AUDIO"
+    QLabel      *m_ndState      = nullptr;   // "DISARMED", when it is
+    QLabel      *m_ndNumber     = nullptr;   // "12.5"
+    ElidedLabel *m_ndName       = nullptr;   // the cue's name, up to two lines
+    ElidedLabel *m_ndAudioFile  = nullptr;   // the file's name, above its path
+    ElidedLabel *m_ndVisualFile = nullptr;
+    // ── end New design ─────────────────────────────────────────────────
 
     // ── Detachable sections (drag to tear off) ────────────────────────
     // Grab a section by its title strip and drag it out — past a small

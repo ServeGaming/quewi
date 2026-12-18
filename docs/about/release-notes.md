@@ -38,6 +38,11 @@
   cue to a particular computer, or keep it on the host, whatever its role
   says. There's a **Plays on** column too.
   [Choosing where one cue plays →](../using-quewi/collaboration.md#choosing-where-one-cue-plays)
+- **A new Inspector design to try.** **View → Inspector Design → New** shows
+  the cue number and name large at the top, lines every field up in one
+  column and puts the values you look for most in larger type. It has the same
+  fields as before. **Classic** is still the default; switch back at any time.
+  [Two designs →](../using-quewi/inspector.md#two-designs-classic-and-new)
 
 ### Fixed
 

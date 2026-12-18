@@ -131,8 +131,8 @@ QToolButton *makeResetButton(QWidget *parent,
 }
 } // namespace
 
-Inspector::Inspector(QWidget *parent)
-    : QWidget(parent)
+Inspector::Inspector(QWidget *parent, Design design)
+    : QWidget(parent), m_design(design)
 {
     setObjectName(QStringLiteral("inspectorPane"));
 
@@ -1290,6 +1290,9 @@ Inspector::Inspector(QWidget *parent)
     // added later (or by a future section) gets the same treatment.
     tameWidths();
 
+    // New design: re-dress what was just built (InspectorNewDesign.cpp).
+    if (m_design == Design::New) applyNewDesign();
+
     setCue(nullptr);
 }
 
@@ -1341,6 +1344,7 @@ void Inspector::updateNarrowMode()
     m_narrow = narrow;
     for (auto *form : findChildren<QFormLayout *>())
         form->setRowWrapPolicy(narrow ? QFormLayout::WrapAllRows : QFormLayout::DontWrapRows);
+    if (m_design == Design::New) newDesignLabelColumn();   // InspectorNewDesign.cpp
 }
 
 void Inspector::tameWidths()
@@ -2012,6 +2016,7 @@ void Inspector::rebuild()
     }
 
     tameWidths();
+    if (m_design == Design::New) refreshNewDesign();   // InspectorNewDesign.cpp
     m_loading = false;
 }
 
