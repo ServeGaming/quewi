@@ -6,6 +6,8 @@
 #include <QString>
 #include <QVector>
 
+class QTimer;
+
 namespace quewi::mix {
 
 // A DCA membership set, in the caller's language: "this channel belongs to
@@ -58,6 +60,7 @@ public:
         bool inputMetering  = false;  // confirmed on both targets
         bool channelEq      = false;  // X32 yes; DM7 yes; CL/QL apparently not
         bool liveCapture    = false;  // does the console push surface changes?
+        bool channelNames   = false;  // can we READ input channel names?
     };
 
     explicit ConsoleLink(QObject *parent = nullptr);
@@ -105,6 +108,24 @@ public:
     // never recalls DCA fader levels. The operator owns the mix. Adding a
     // setter here is how that principle would erode.
 
+    // ── Channel names (read-only) ────────────────────────────────────
+    //
+    // Ask the desk for input channels first…last (1-based, inclusive; clamped
+    // to the desk). Each answer arrives as channelNameReceived(). Does nothing
+    // unless Connected and capabilities().channelNames.
+    //
+    // Paced here, once, for every link: at most kNameQueriesInFlight
+    // outstanding, the next sent as each answer lands — 120 DM7 gets in one
+    // burst would sit in front of the cue we fire next. A query nobody
+    // answers within kNameQueryTimeoutMs is re-sent once; a desk that answers
+    // NOTHING for two windows running is assumed not to support names and
+    // the rest are dropped quietly (no errorOccurred — names are a nicety).
+    // Repeated requests for channels already queued are merged.
+    static constexpr int kNameQueriesInFlight = 8;
+    static constexpr int kNameQueryTimeoutMs  = 2000;
+    void requestChannelNames(int first, int last);
+    bool channelNamesPending() const { return !m_nameQueue.isEmpty() || !m_nameInFlight.isEmpty(); }
+
 signals:
     void stateChanged(quewi::mix::ConsoleLink::State state);
     void capabilitiesChanged();
@@ -124,6 +145,13 @@ signals:
     // enumerates what a recall changed, so the only correct response is a
     // full resync.
     void resyncRequired(const QString &reason);
+
+    // An input channel's name (1-based), as the desk holds it — the answer to
+    // requestChannelNames() or the desk telling us someone renamed it. May be
+    // empty. NOT a surface DCA/mute change: live capture never sees these.
+    void channelNameReceived(int channel, const QString &name);
+    // The last requestChannelNames() batch is answered, timed out or dropped.
+    void channelNamesFinished();
 
 protected:
     void setState(State s);
@@ -151,6 +179,13 @@ protected:
     virtual void writeDcaAssignment(int channel, const DcaSet &previous,
                                     const DcaSet &next, bool previousKnown) = 0;
 
+    // Put one channel-name query on the wire (1-based). Links that can read
+    // names override this and set Capabilities::channelNames.
+    virtual void queryChannelName(int channel) { Q_UNUSED(channel); }
+    // A name arrived from the desk — asked for or not. Emits
+    // channelNameReceived and lets the next queued query go.
+    void noteChannelName(int channel, const QString &name);
+
     bool isChannelValid(int channel) const;
     bool isDcaValid(int dca) const;
     // Drops out-of-range DCAs. Used before anything reaches the wire.
@@ -163,9 +198,21 @@ protected:
     QSet<int>          m_dcaKnown;
 
 private:
+    void pumpNameQueries();
+    void onNameQueryTimeout();
+    void cancelChannelNames();
+
     State        m_state = State::Disconnected;
     Capabilities m_caps;
     QString      m_lastError;
+
+    // Channel-name pacing (see requestChannelNames).
+    QList<int> m_nameQueue;          // waiting to be sent, in order
+    QSet<int>  m_nameInFlight;       // sent, not yet answered
+    QSet<int>  m_nameRetried;        // already re-sent once
+    QTimer    *m_nameTimer = nullptr;
+    int        m_nameSilentWindows = 0;
+    bool       m_nameHeardAny = false;   // this run has had at least one answer
 };
 
 } // namespace quewi::mix

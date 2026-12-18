@@ -1,5 +1,18 @@
 # Release notes
 
+## Unreleased
+
+- **Show Recorder: names from the desk.** With a Yamaha DM7 or X32/M32
+  connected in quewi Mix, the recorder fills its channel names from the
+  console's own channel names. It only fills channels you haven't named.
+  **Names from desk** reads them again and replaces what's typed. **Input 1 is
+  desk channel** handles USB or Dante outputs that don't start at channel 1.
+  [Names from the desk →](../using-quewi/show-recorder.md#names-from-the-desk)
+- **Show Recorder: "No signal" warning.** If every channel stays silent for a
+  few seconds, the window tells you what to check: the desk's USB/Dante output
+  patch, and on a Mac, microphone access for quewi. On a Mac where microphone
+  access is turned off, Record now says so instead of recording silence.
+
 ## 1.4.0 (2026-12-18)
 
 ### New

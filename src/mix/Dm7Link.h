@@ -46,6 +46,7 @@ signals:
 protected:
     void writeDcaAssignment(int channel, const DcaSet &previous,
                             const DcaSet &next, bool previousKnown) override;
+    void queryChannelName(int channel) override;
 
 private slots:
     void onReadyRead();
@@ -61,7 +62,9 @@ private:
 
     std::unique_ptr<QTcpSocket> m_sock;
     std::unique_ptr<QTimer>     m_keepalive;
-    QString m_rxBuffer;          // TCP is a stream; lines can split across reads
+    // TCP is a stream; lines can split across reads — and so can a UTF-8
+    // character in a channel name, so bytes are kept until a whole line is in.
+    QByteArray m_rxBuffer;
 
     QString m_productName;
     QString m_firmware;

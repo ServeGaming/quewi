@@ -28,6 +28,7 @@
 #include <QTreeWidget>
 #include <QtTest/QtTest>
 
+#include <atomic>
 #include <cmath>
 
 using namespace quewi;
@@ -245,6 +246,134 @@ private slots:
         child<QLineEdit>(w, "recConsole")->setText(QStringLiteral("Typed"));
         w.setConsoleName(QStringLiteral("Avantis"));
         QCOMPARE(w.settings().info.console, QStringLiteral("Typed"));
+    }
+
+    // "Names from desk": auto-fill on connect fills only blanks / "Ch n";
+    // the button replaces typed names; the offset maps input n to desk
+    // channel first + n − 1; nothing works without a desk.
+    void namesFromDesk()
+    {
+        QTemporaryDir dir;
+        ShowRecorder rec;
+        ui::RecorderWindow w(&rec);
+        RecorderSettings s = base(dir.path());
+        s.channelNames = QStringList(32);
+        s.channelNames[1] = QStringLiteral("Typed");
+        s.channelNames[2] = QStringLiteral("ch 3");      // looks unnamed
+        prepare(w, s);
+
+        QPushButton *button = nullptr;
+        for (QPushButton *b : w.findChildren<QPushButton *>())
+            if (b->property("recRole").toString() == QLatin1String("deskNames")) button = b;
+        QVERIFY(button);
+        auto *first = child<QSpinBox>(w, "recDeskFirst");
+        QVERIFY(first);
+        QCOMPARE(first->value(), 1);
+        QVERIFY(!button->isEnabled());                    // no desk yet
+
+        QSignalSpy asked(&w, &ui::RecorderWindow::namesFromDeskRequested);
+        w.setDeskAvailable(true, QStringLiteral("DM7"));
+        QVERIFY(button->isEnabled());
+        QVERIFY(button->toolTip().contains(QStringLiteral("DM7")));
+        QCOMPARE(asked.size(), 1);                        // auto-request on connect
+        QCOMPARE(asked[0][0].toInt(), 1);
+        QCOMPARE(asked[0][1].toInt(), 128);
+
+        // Answers: blanks and "ch 3" fill; the typed one is kept.
+        w.applyDeskChannelName(1, QStringLiteral("Lead Vox"));
+        w.applyDeskChannelName(2, QStringLiteral("Baker"));
+        w.applyDeskChannelName(3, QStringLiteral("Witch"));
+        w.applyDeskChannelName(4, QString());             // empty desk name: nothing
+        w.applyDeskChannelName(5, QStringLiteral("Jäger ☆"));   // UTF-8 survives
+        RecorderSettings out = w.settings();
+        QCOMPARE(out.channelNames.value(0), QStringLiteral("Lead Vox"));
+        QCOMPARE(out.channelNames.value(1), QStringLiteral("Typed"));
+        QCOMPARE(out.channelNames.value(2), QStringLiteral("Witch"));
+        QCOMPARE(out.channelNames.value(3), QString());
+        QCOMPARE(out.channelNames.value(4), QStringLiteral("Jäger ☆"));
+
+        // A rename on the desk follows into a name the desk gave us.
+        w.applyDeskChannelName(1, QStringLiteral("Witch Vox"));
+        QCOMPARE(w.settings().channelNames.value(0), QStringLiteral("Witch Vox"));
+
+        // The button: asks again, and its answers replace typing.
+        button->click();
+        QCOMPARE(asked.size(), 2);
+        w.applyDeskChannelName(1, QStringLiteral("Witch Vox"));
+        w.applyDeskChannelName(2, QStringLiteral("Baker"));
+        QCOMPARE(w.settings().channelNames.value(1), QStringLiteral("Baker"));
+        // …only for that request: later unsolicited names don't.
+        QLineEdit *row1 = nullptr;
+        for (QLineEdit *e : w.findChildren<QLineEdit *>(QStringLiteral("recChannelName")))
+            if (e->placeholderText() == QStringLiteral("Ch 1")) row1 = e;
+        QVERIFY(row1);
+        row1->setText(QStringLiteral("Mine"));
+        w.applyDeskChannelName(1, QStringLiteral("Something"));
+        QCOMPARE(w.settings().channelNames.value(0), QStringLiteral("Mine"));
+
+        // Offset: input 1 is desk channel 3. Desk-given names move with it,
+        // typed ones stay, and the new range is asked for.
+        first->setValue(3);
+        QCOMPARE(asked.size(), 3);
+        QCOMPARE(asked.last()[0].toInt(), 3);
+        out = w.settings();
+        QCOMPARE(out.channelNames.value(0), QStringLiteral("Mine"));     // typed, kept
+        QCOMPARE(out.channelNames.value(1), QString());                  // desk ch 4: empty
+        QCOMPARE(out.channelNames.value(2), QStringLiteral("Jäger ☆"));  // desk ch 5
+        QCOMPARE(out.channelNames.value(4), QString());                  // was desk ch 5's
+        w.applyDeskChannelName(7, QStringLiteral("Cinderella"));
+        QCOMPARE(w.settings().channelNames.value(4), QStringLiteral("Cinderella"));
+        w.applyDeskChannelName(2, QStringLiteral("Below the range"));    // not on any input
+        QCOMPARE(w.settings().channelNames.value(0), QStringLiteral("Mine"));
+
+        // Disconnect: button off, no requests.
+        w.setDeskAvailable(false);
+        QVERIFY(!button->isEnabled());
+        button->click();
+        QCOMPARE(asked.size(), 3);
+    }
+
+    // Every channel at digital silence for a few seconds → the "No signal"
+    // notice; it clears as soon as anything arrives.
+    void noSignalNotice()
+    {
+        static std::atomic<bool> loud{false};
+        loud = false;
+        record::testing::hooks().sourceFactory = [] {
+            return std::make_unique<record::FakeCaptureSource>(
+                128, [](float *out, qint64 start, qint64 frames, int channels) {
+                    const bool on = loud.load();
+                    for (qint64 f = 0; f < frames; ++f)
+                        for (int c = 0; c < channels; ++c)
+                            out[f * channels + c] = (on && c == 9)
+                                ? 0.2f * float(std::sin(double(start + f) * 0.05)) : 0.f;
+                });
+        };
+
+        QTemporaryDir dir;
+        ShowRecorder rec;
+        ui::RecorderWindow w(&rec);
+        prepare(w, base(dir.path()));
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QTRY_VERIFY_WITH_TIMEOUT(rec.isMonitoring(), 5000);
+
+        auto *notice = child<QWidget>(w, "recNotice");
+        auto *text = child<QLabel>(w, "recNoticeText");
+        QVERIFY(notice && text);
+        QVERIFY(!notice->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(notice->isVisible() && text->text() == ui::RecorderWindow::noSignalText(),
+                                 ui::RecorderWindow::kSilenceNoticeMs + 8000);
+
+        // One armed channel (10 of 1–32) has signal: that's enough.
+        loud = true;
+        QTRY_VERIFY_WITH_TIMEOUT(!notice->isVisible(), 5000);
+
+        // It stays away while that channel keeps going, even though the
+        // other 31 are silent.
+        QTest::qWait(ui::RecorderWindow::kSilenceNoticeMs + 500);
+        QVERIFY(!notice->isVisible());
+        w.close();
     }
 
     void timecodeFields()

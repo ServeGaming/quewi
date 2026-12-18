@@ -245,6 +245,15 @@ void X32Link::handleMessage(const osc::Message &m)
         return;
     }
 
+    // A channel's name: the answer to queryChannelName, or (via /xremote)
+    // somebody renaming the strip. Neither is a DCA/mute change, and the
+    // registration/echo bookkeeping above deliberately never sees it.
+    if (const auto ch = channelFromAddress(m.address, QLatin1String("config/name"))) {
+        if (!m.args.empty() && m.args.front().tag == Argument::Tag::String)
+            noteChannelName(*ch, std::get<QString>(m.args.front().value));
+        return;
+    }
+
     // Mute changed on the surface. mix/on is ON-not-mute: 0 = muted.
     if (const auto ch = channelFromAddress(m.address, QLatin1String("mix/on"))) {
         if (const auto n = firstNumber(m))
@@ -277,6 +286,7 @@ void X32Link::handleInfoReply(const osc::Message &m)
     caps.inputMetering  = true;    // /meters/1: 32 ch + gate GR + dyn GR
     caps.channelEq      = true;    // 4 bands on inputs
     caps.liveCapture    = true;    // via /xremote
+    caps.channelNames   = true;    // /ch/NN/config/name, 12 chars
     setCapabilities(caps);
 
     if (state() != State::Connected) {
@@ -332,6 +342,12 @@ void X32Link::writeDcaAssignment(int channel, const DcaSet &previous, const DcaS
         if (m_echoPending.isEmpty()) m_echoTicks = 0;
         m_echoPending.insert(channel);
     }
+}
+
+void X32Link::queryChannelName(int channel)
+{
+    if (!isChannelValid(channel)) return;
+    query({x32::chAddr(channel, QLatin1String("config/name")), {}});
 }
 
 void X32Link::setChannelMuted(int channel, bool muted)

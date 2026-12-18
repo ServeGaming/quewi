@@ -2,7 +2,9 @@
 
 #include "record/ShowRecorder.h"
 
+#include <QElapsedTimer>
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
@@ -52,6 +54,23 @@ public:
     // Mix show. Fills the channels the engineer hasn't named.
     void setChannelNames(const QStringList &names);
 
+    // ── Names from the desk ────────────────────────────────────────────
+    // The window knows nothing about consoles: the app says whether one that
+    // can report channel names is connected (and what to call it), answers
+    // namesFromDeskRequested() and feeds the replies to applyDeskChannelName.
+    //
+    // Input n is desk channel deskFirstChannel() + n − 1, for when the USB /
+    // Dante outputs don't start at desk channel 1.
+    //
+    // Going available asks for every row's name at once and fills only what
+    // the engineer hasn't named (blank, or the "Ch n" placeholder). The
+    // "Names from desk" button asks again and lets the answers replace what
+    // was typed.
+    void setDeskAvailable(bool available, const QString &deskName = {});
+    bool deskAvailable() const { return m_deskAvailable; }
+    int  deskFirstChannel() const;
+    void setDeskFirstChannel(int channel);
+
     // ── Settings ───────────────────────────────────────────────────────
     // What Record would start with right now, read live from the fields.
     record::RecorderSettings settings() const;
@@ -67,6 +86,12 @@ public:
     // Why Record is greyed out right now ("" = it isn't).
     QString whyNot() const;
 
+    // Every channel that matters at digital silence (peak ≤ −90 dBFS) for
+    // this long while metering → the "No signal on any channel" notice.
+    static constexpr int   kSilenceNoticeMs = 3000;
+    static constexpr float kSilenceFloor    = 3.1623e-5f;   // −90 dBFS
+    static QString noSignalText();
+
 public slots:
     void startRecording();
     // `confirm` asks "Stop recording?" first — the one question this window
@@ -76,8 +101,16 @@ public slots:
     // A manual marker now, named from the quick-name field (or "Marker n").
     void addMarker();
 
+    // The desk's name for its channel `deskChannel` (1-based) — an answer
+    // to namesFromDeskRequested, or the desk reporting a rename.
+    void applyDeskChannelName(int deskChannel, const QString &name);
+    // What the "Names from desk" button does.
+    void pullNamesFromDesk();
+
 signals:
     void recordingStateChanged(bool recording);
+    // Please ask the desk for channels first … first + count − 1.
+    void namesFromDeskRequested(int firstDeskChannel, int count);
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -124,6 +157,11 @@ private:
     void setControlsLocked(bool locked);
     void showNotice(Notice kind, const QString &text, const QString &revealPath = {});
     void appendMarker(const record::Marker &m);
+    void checkForSilence(const QVector<float> &levels);   // from tick()
+    void applyDeskNames();                      // every row, from m_deskCache
+    bool applyDeskNameToRow(int row, const QString &name);   // true = text changed
+    void deskFirstChannelChanged();
+    void refreshDeskButton();
 
     record::ShowRecorder *m_rec = nullptr;
     QVector<record::InputDevice> m_devices;
@@ -194,6 +232,17 @@ private:
     QWidget     *m_channelHost = nullptr;
     QGridLayout *m_channelGrid = nullptr;
     QLabel      *m_noChannels = nullptr;
+    QPushButton *m_deskNames = nullptr;
+    QSpinBox    *m_deskFirst = nullptr;
+    bool         m_deskAvailable = false;
+    QString      m_deskName;
+    QHash<int, QString> m_deskCache;            // desk channel → the desk's name
+    QStringList  m_deskFilled;                  // per row: the desk name we put there
+    QSet<int>    m_deskForce;                   // rows whose next desk name may replace typing
+    QElapsedTimer m_deskForceAge;               // since the button was pressed
+    static constexpr int kDeskForceMs = 15000;
+    QElapsedTimer m_silentFor;                 // since every channel went silent
+    bool         m_silenceShown = false;
 
     // Markers
     QLabel      *m_markerCount = nullptr;

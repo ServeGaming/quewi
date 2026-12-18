@@ -312,9 +312,14 @@ private:
     void recordMarkerForCue(cues::Cue *cue);
     void refreshRecChip();
     bool confirmStopRecordingOnClose();
+    // Keep the recorder window's "Names from desk" pointed at quewi Mix's
+    // console link (whichever one is up, if any).
+    void syncRecorderDesk();
     std::unique_ptr<record::ShowRecorder> m_showRecorder;
     QPointer<ui::RecorderWindow> m_recorderWindow;
     QList<QPointer<ui::RecordingWindow>> m_recordingWindows;
+    QPointer<QObject> m_recorderDeskLink;      // the ConsoleLink it's wired to
+    QMetaObject::Connection m_recorderDeskNames;
     QToolButton *m_recChip = nullptr;
     QTimer      *m_recChipTimer = nullptr;
     // Collaboration (MainWindowCollab.cpp).

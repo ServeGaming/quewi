@@ -96,13 +96,15 @@ void Dm7Link::onKeepaliveTick()
 void Dm7Link::onReadyRead()
 {
     if (!m_sock) return;
-    m_rxBuffer += QString::fromUtf8(m_sock->readAll());
+    m_rxBuffer += m_sock->readAll();
 
     // TCP is a stream: a reply can arrive split across reads, and several can
-    // arrive in one. Only consume complete LF-terminated lines.
-    int newline = -1;
-    while ((newline = m_rxBuffer.indexOf(u'\n')) >= 0) {
-        const QString line = m_rxBuffer.left(newline);
+    // arrive in one. Only consume complete LF-terminated lines, and decode a
+    // line only once it's whole — decoding each read would mangle a UTF-8
+    // name whose bytes straddle two reads.
+    qsizetype newline = -1;
+    while ((newline = m_rxBuffer.indexOf('\n')) >= 0) {
+        const QString line = QString::fromUtf8(m_rxBuffer.left(newline));
         m_rxBuffer.remove(0, newline + 1);
         if (const auto reply = dm7::parseReply(line))
             handleReply(*reply);
@@ -130,6 +132,7 @@ void Dm7Link::applyModelCapabilities(const QString &productName)
     caps.inputMetering  = true;   // 120 ch, three pickoffs. Unlike CL/QL.
     caps.channelEq      = true;   // 4 bands + HPF and LPF. Unlike CL/QL and TF.
     caps.liveCapture    = true;   // unsolicited NOTIFY, no subscription needed
+    caps.channelNames   = true;   // InCh/Label/Name, read with get
     setCapabilities(caps);
 }
 
@@ -181,6 +184,14 @@ void Dm7Link::handleReply(const dm7::Reply &reply)
         forgetDcaState();
         emit resyncRequired(tr("The console recalled a scene."));
         requestInitialState();
+        return;
+    }
+
+    // A channel name: the OK to our get, or a NOTIFY when someone renames the
+    // strip. Either way it's information, not a DCA/mute change, so it never
+    // goes near the surface-change path below.
+    if (reply.address == QLatin1String(dm7::kChannelName) && reply.x >= 0) {
+        noteChannelName(reply.x + 1, reply.value);
         return;
     }
 
@@ -255,6 +266,12 @@ void Dm7Link::writeDcaAssignment(int channel, const DcaSet &previous, const DcaS
         if (!previous.contains(dca))
             send(dm7::setCommand(QLatin1String(dm7::kDcaAssign), channel - 1, dca - 1,
                                  QStringLiteral("1")));
+}
+
+void Dm7Link::queryChannelName(int channel)
+{
+    if (!isChannelValid(channel)) return;
+    send(dm7::getCommand(QLatin1String(dm7::kChannelName), channel - 1, 0));
 }
 
 void Dm7Link::setChannelMuted(int channel, bool muted)

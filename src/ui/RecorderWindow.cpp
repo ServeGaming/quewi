@@ -21,6 +21,7 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
@@ -187,6 +188,8 @@ RecorderWindow::RecorderWindow(ShowRecorder *rec, QWidget *parent)
         "QLineEdit#recChannelName:read-only { border:1px solid transparent; background:transparent; }"
         "QPushButton#recQuick { padding:3px 10px; min-height:18px; font-size:12px; }"
         "QPushButton#recQuick:focus { padding:2px 9px; }"
+        "QSpinBox#recDeskFirst { padding:2px 6px; min-height:18px; font-size:12px; }"
+        "QSpinBox#recDeskFirst:focus { padding:1px 5px; }"
         "QPushButton#recMarkerButton { border:1px solid %5; padding:7px 18px; font-size:14px; font-weight:600; }"
         "QPushButton#recMarkerButton:focus { border:2px solid %3; padding:6px 17px; }"
         "QPushButton#recMarkerButton:disabled { border:1px solid %6; }"
@@ -603,6 +606,29 @@ QWidget *RecorderWindow::buildChannels()
     connect(m_armFirst, &QPushButton::clicked, this, [this] { armOnly(1, 32); });
     lay->addLayout(head);
 
+    // Names from the connected console, and where input 1 sits on it.
+    auto *desk = new QHBoxLayout();
+    desk->setSpacing(8);
+    m_deskNames = new QPushButton(tr("Names from desk"), panel);
+    m_deskNames->setObjectName(QStringLiteral("recQuick"));
+    m_deskNames->setProperty("recRole", QLatin1String("deskNames"));
+    connect(m_deskNames, &QPushButton::clicked, this, &RecorderWindow::pullNamesFromDesk);
+    desk->addWidget(m_deskNames);
+    auto *firstLabel = new QLabel(tr("Input 1 is desk channel"), panel);
+    firstLabel->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(t.ink40.name()));
+    desk->addWidget(firstLabel);
+    m_deskFirst = new QSpinBox(panel);
+    m_deskFirst->setObjectName(QStringLiteral("recDeskFirst"));
+    m_deskFirst->setRange(1, 512);
+    m_deskFirst->setToolTip(tr("If the console's USB / Dante outputs don't start at its channel 1, "
+                               "say which desk channel arrives on input 1"));
+    firstLabel->setBuddy(m_deskFirst);
+    connect(m_deskFirst, &QSpinBox::valueChanged, this, [this] { deskFirstChannelChanged(); });
+    desk->addWidget(m_deskFirst);
+    desk->addStretch(1);
+    lay->addLayout(desk);
+    refreshDeskButton();
+
     m_channelScroll = new QScrollArea(panel);
     m_channelScroll->setObjectName(QStringLiteral("recChannelScroll"));
     m_channelScroll->setWidgetResizable(true);
@@ -739,6 +765,145 @@ void RecorderWindow::setChannelNames(const QStringList &names)
     }
     m_prefillNames = names;
     settingsEdited();
+}
+
+// ── Names from the desk ──────────────────────────────────────────────────
+
+namespace {
+// Blank, or what an unnamed channel looks like ("Ch 7", "ch07", "CH 7").
+bool looksUnnamed(const QString &text, int channel)
+{
+    const QString t = text.trimmed();
+    if (t.isEmpty()) return true;
+    static const QRegularExpression re(QStringLiteral("^ch\\s*0*(\\d+)$"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(t);
+    return m.hasMatch() && m.captured(1).toInt() == channel;
+}
+} // namespace
+
+void RecorderWindow::setDeskAvailable(bool available, const QString &deskName)
+{
+    const bool was = m_deskAvailable;
+    const bool otherDesk = available && was && deskName != m_deskName;
+    m_deskAvailable = available;
+    m_deskName = deskName;
+    if (!available || otherDesk) {
+        // What the last desk said is no longer what's plugged in.
+        m_deskCache.clear();
+        m_deskForce.clear();
+    }
+    refreshDeskButton();
+    // Just connected: ask for every row, and fill only what nobody has named.
+    if (available && (!was || otherDesk) && !m_rows.isEmpty())
+        emit namesFromDeskRequested(deskFirstChannel(), int(m_rows.size()));
+}
+
+int RecorderWindow::deskFirstChannel() const
+{
+    return m_deskFirst ? m_deskFirst->value() : 1;
+}
+
+void RecorderWindow::setDeskFirstChannel(int channel)
+{
+    m_deskFirst->setValue(channel);
+}
+
+void RecorderWindow::refreshDeskButton()
+{
+    if (!m_deskNames) return;
+    const bool can = m_deskAvailable && !m_locked && !m_rows.isEmpty();
+    m_deskNames->setEnabled(can);
+    m_deskFirst->setEnabled(!m_locked);
+    const QString desk = m_deskName.isEmpty() ? tr("the console") : m_deskName;
+    if (!m_deskAvailable)
+        m_deskNames->setToolTip(tr("Connect the console in quewi Mix to read its channel names"));
+    else
+        m_deskNames->setToolTip(tr("Read the channel names from %1 — replaces names typed here").arg(desk));
+}
+
+void RecorderWindow::pullNamesFromDesk()
+{
+    if (!m_deskAvailable || m_locked || m_rows.isEmpty()) return;
+    // The engineer asked: the desk's names win over what's typed — but only
+    // for the answers to this request.
+    m_deskForce.clear();
+    for (int i = 0; i < m_rows.size(); ++i) m_deskForce.insert(i);
+    m_deskForceAge.start();
+    emit namesFromDeskRequested(deskFirstChannel(), int(m_rows.size()));
+}
+
+void RecorderWindow::applyDeskChannelName(int deskChannel, const QString &name)
+{
+    if (deskChannel < 1) return;
+    m_deskCache.insert(deskChannel, name);
+    const int row = deskChannel - deskFirstChannel();
+    if (row < 0 || row >= m_rows.size()) return;
+    if (applyDeskNameToRow(row, name)) settingsEdited();
+}
+
+void RecorderWindow::applyDeskNames()
+{
+    bool changed = false;
+    const int first = deskFirstChannel();
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const auto it = m_deskCache.constFind(first + i);
+        if (it != m_deskCache.constEnd()) changed |= applyDeskNameToRow(i, *it);
+    }
+    if (changed) settingsEdited();
+}
+
+bool RecorderWindow::applyDeskNameToRow(int row, const QString &name)
+{
+    // Mid-recording the names are part of the take; leave them be.
+    if (m_locked || row < 0 || row >= m_rows.size()) return false;
+    while (m_deskFilled.size() < m_rows.size()) m_deskFilled << QString();
+
+    QLineEdit *e = m_rows[row].name;
+    const QString now = e->text().trimmed();
+    const QString ours = m_deskFilled[row];
+    const QString want = name.trimmed();
+    // A pull's licence to overwrite lasts as long as its answers take to
+    // arrive — not forever, or a rename hours later would undo typing.
+    const bool forced = m_deskForce.remove(row) && m_deskForceAge.isValid()
+                     && m_deskForceAge.elapsed() < kDeskForceMs;
+
+    // An empty desk name never blanks a name — unless it's one the desk gave
+    // us and has now taken back.
+    if (want.isEmpty()) {
+        if (!ours.isEmpty() && now == ours) {
+            e->setText(QString());
+            m_deskFilled[row].clear();
+            return true;
+        }
+        return false;
+    }
+
+    const bool replaceable = forced || looksUnnamed(now, row + 1) || (!ours.isEmpty() && now == ours);
+    if (!replaceable) return false;
+    m_deskFilled[row] = want;
+    if (now == want) return false;
+    e->setText(want);
+    return true;
+}
+
+void RecorderWindow::deskFirstChannelChanged()
+{
+    // Names the desk put in belong to the old mapping: take them out, put in
+    // what's known for the new one, and ask for the rest.
+    bool changed = false;
+    for (int i = 0; i < m_rows.size() && i < m_deskFilled.size(); ++i) {
+        if (!m_deskFilled[i].isEmpty() && m_rows[i].name->text().trimmed() == m_deskFilled[i]) {
+            m_rows[i].name->setText(QString());
+            changed = true;
+        }
+        m_deskFilled[i].clear();
+    }
+    m_deskForce.clear();
+    applyDeskNames();
+    if (changed) settingsEdited();
+    if (m_deskAvailable && !m_rows.isEmpty())
+        emit namesFromDeskRequested(deskFirstChannel(), int(m_rows.size()));
 }
 
 // ── Settings ⇄ fields ────────────────────────────────────────────────────
@@ -909,6 +1074,7 @@ void RecorderWindow::deviceChanged()
             m_rows[i].name->setText(name);
         }
     }
+    applyDeskNames();     // what the desk has said fills this device's blanks too
     updateChannelCount();
     m_loading = wasLoading;
 }
@@ -920,6 +1086,8 @@ void RecorderWindow::rebuildChannelRows(int count)
         delete r.row;
     }
     m_rows.clear();
+    m_deskFilled.clear();
+    m_deskForce.clear();
     m_gridColumns = 0;
 
     for (int i = 0; i < count; ++i) {
@@ -958,6 +1126,7 @@ void RecorderWindow::rebuildChannelRows(int count)
     m_armFirst->setVisible(count > 32);
     m_armAll->setEnabled(count > 0 && !m_locked);
     m_armNone->setEnabled(count > 0 && !m_locked);
+    refreshDeskButton();
     reflowChannels();
 }
 
@@ -1135,7 +1304,12 @@ void RecorderWindow::restartMonitoring()
     RecorderSettings s = settings();
     s.channels.clear();
     s.channelNames.clear();
-    m_rec->startMonitoring(s);
+    // A refusal must show here, not leave silent meters: macOS waiting on (or
+    // having refused) microphone access, a device that won't open. Denied and
+    // open failures also arrive via errorOccurred; "waiting for the macOS
+    // prompt" has no signal, so this is the only place it would surface.
+    if (!m_rec->startMonitoring(s) && !m_rec->lastError().isEmpty())
+        showNotice(Notice::Warn, m_rec->lastError());
 }
 
 void RecorderWindow::tick()
@@ -1154,6 +1328,7 @@ void RecorderWindow::tick()
     } else {
         for (int i = 0; i < m_rows.size(); ++i) m_rows[i].meter->setLevel(i < levels.size() ? levels[i] : 0.f);
     }
+    checkForSilence(levels);
 
     // Live timecode while monitoring too (dim until Record), so the operator
     // can see LTC / MTC arriving before the take starts.
@@ -1377,6 +1552,59 @@ void RecorderWindow::setControlsLocked(bool locked)
     m_armAll->setEnabled(!locked && !m_rows.isEmpty());
     m_armNone->setEnabled(!locked && !m_rows.isEmpty());
     m_armFirst->setEnabled(!locked);
+    refreshDeskButton();
+}
+
+QString RecorderWindow::noSignalText()
+{
+    return tr("No signal on any channel. Check the desk is sending to USB/Dante (its output patch), "
+              "and on a Mac that quewi is allowed under System Settings > Privacy & Security > Microphone.");
+}
+
+// Every channel that matters at digital silence for a few seconds is almost
+// never a quiet stage — it's a desk not patched to its USB/Dante outputs, or
+// macOS handing quewi zeros because microphone access is off. Say so, in the
+// window, and take it back the moment anything arrives. Some channels silent
+// is normal (spare inputs) and says nothing.
+void RecorderWindow::checkForSilence(const QVector<float> &levels)
+{
+    const bool metering = (m_recording || m_rec->isMonitoring()) && !levels.isEmpty();
+    if (!metering) {
+        m_silentFor.invalidate();
+        if (m_silenceShown) { m_silenceShown = false; if (m_noticeText->text() == noSignalText()) showNotice(Notice::None, {}); }
+        return;
+    }
+
+    // Which levels count: the take's channels while recording; the armed
+    // ones while monitoring (all of them when nothing's armed yet).
+    bool signal = false;
+    const auto loud = [](float v) { return v > kSilenceFloor; };
+    if (m_recording) {
+        for (float v : levels) signal |= loud(v);
+    } else {
+        const QVector<int> armed = armedChannels();
+        if (armed.isEmpty()) {
+            for (float v : levels) signal |= loud(v);
+        } else {
+            for (int ch : armed) signal |= (ch - 1 < levels.size() && loud(levels[ch - 1]));
+        }
+    }
+
+    if (signal) {
+        m_silentFor.invalidate();
+        if (m_silenceShown) {
+            m_silenceShown = false;
+            if (m_noticeText->text() == noSignalText()) showNotice(Notice::None, {});
+        }
+        return;
+    }
+    if (!m_silentFor.isValid()) m_silentFor.start();
+    if (!m_silenceShown && m_silentFor.elapsed() >= kSilenceNoticeMs) {
+        // Don't paper over something more important (a failure, the drive).
+        if (m_notice->isVisible() && m_noticeText->text() != noSignalText()) return;
+        m_silenceShown = true;
+        showNotice(Notice::Warn, noSignalText());
+    }
 }
 
 void RecorderWindow::showNotice(Notice kind, const QString &text, const QString &revealPath)
