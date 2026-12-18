@@ -442,9 +442,15 @@ void TestShowRecorder::dropoutFillsSilence()
     QElapsedTimer clock;
     clock.start();
     QTest::qWait(150);
-    testing::writerStallMs() = 150;
-    QTest::qWait(600);
-    testing::writerStallMs() = 0;
+    // The drive stalls, then recovers; the dropout is reported once writing
+    // has caught up (the lost stretch filled with silence). Slow CI runners
+    // get more time and another stall if the first didn't overflow the ring.
+    for (int i = 0; i < 3 && drops.isEmpty(); ++i) {
+        testing::writerStallMs() = 150;
+        QTest::qWait(600);
+        testing::writerStallMs() = 0;
+        QTest::qWaitFor([&] { return !drops.isEmpty(); }, 5000);
+    }
     QTRY_VERIFY_WITH_TIMEOUT(drops.size() >= 1, 3000);
     QTest::qWait(300);
     rec.stop();

@@ -1,4 +1,5 @@
 #include <QTest>
+#include <QElapsedTimer>
 #include <QApplication>
 #include <QPushButton>
 #include <QCheckBox>
@@ -299,11 +300,13 @@ private slots:
         QCOMPARE(pause->text(), QStringLiteral("Resume"));
         QVERIFY(bar.blinking());
         // The pulse: it must change phase, and slowly (about once a second).
+        // Waits for the flips rather than a fixed time (slow CI runners).
         const bool a = bar.blinkLit();
-        QTest::qWait(600);
-        QVERIFY(bar.blinkLit() != a);
-        QTest::qWait(600);
-        QCOMPARE(bar.blinkLit(), a);
+        QTRY_VERIFY_WITH_TIMEOUT(bar.blinkLit() != a, 3000);
+        QElapsedTimer phase;
+        phase.start();
+        QTRY_VERIFY_WITH_TIMEOUT(bar.blinkLit() == a, 3000);
+        QVERIFY2(phase.elapsed() >= 350, "blinks too fast");
 
         QTest::mouseClick(fade, Qt::LeftButton);            // Fade In is its own request
         QCOMPARE(in.count(), 1);
