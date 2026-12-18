@@ -62,6 +62,43 @@ Contract: `src/record/RecordingSession.h`. Decisions:
   away; the one poly file is still written.
 * Phase 3 (virtual soundcheck) plays these stems back out to the desk's USB returns.
 
+### Phase 2 — the engine (`src/record/RecordingSession.cpp`)
+
+* **Opening.** A `.quewirec` (its `path`) or a `.wav` (its sidecar if there is one). A
+  bare poly WAV from another app works too: names from iXML `TRACK_LIST`, else "Ch n";
+  cue points become markers; PCM 16/24/32 or float, RF64. Saving such a take writes it
+  a sidecar of its own (finalized, so recovery leaves it alone).
+* **Peak cache** `<take>.quewirec.peaks` (or `<wav>.peaks`; falls back to the cache dir
+  if the folder is read-only). Header `QWPEAKS1` v1 with channels/frames and the WAV's
+  size + mtime (stale → rebuilt); three levels (256 / 4096 / 65536 samples per block) of
+  int16 min/max per channel; built on a worker into `.tmp`, renamed when done, mapped.
+  Below 64 samples per pixel the WAV is read directly.
+* **Mix** saved under `"mix"` in the sidecar (other keys kept; `meta::writeJson` also now
+  keeps keys it doesn't produce, so recovery can't drop the mix). QUndoStack; a fader
+  drag (gain/pan of one stem) merges into one step; clean index = saved.
+* **Edited stems.** `edits = {version, from, to, model}`. When edits are committed (or a
+  take with edits is opened) the stem's range is rendered on a worker from the take's own
+  samples through `AudioEditorRenderer` into memory (a "bake"); playback, peaks and
+  exports use the bake inside `[from, to)` and the raw take outside it. Effect tails past
+  `to` are cut. One edit range per stem: editing another range opens the union, with the
+  old edit moved into place. Bakes are in RAM (float mono) — fine for songs, heavy for a
+  whole 3 h stem.
+* **Editor extraction** to `QStandardPaths::CacheLocation/recordings/<take> <hash>/stem NN
+  F-T.wav` (never beside the take — that's often the show SSD). The cue-less
+  `AudioEditorWindow(model, title)` emits `editingFinished(model)` on close →
+  `commitStemEdits`.
+* **Playback**: reader thread → block ring → `QAudioSink` pull device on quewi's main
+  output (`audio/defaultOutputDeviceId`) unless an id is given; gains/pan/mute/solo are
+  atomics read per block; meters post-fader, pre-mute; linear resampling if the device
+  rate differs (untested on hardware). Tests use `hooks().playbackWithoutDevice`.
+* **Export** on a worker to `<name>.part`, renamed when done (cancel removes it). Stems
+  never overwrite (" (2)"). Stems/Multitrack apply edits (unless `applyEdits` is false)
+  but not faders; Mixdown applies everything. TimeReference + `from`, markers in range
+  shifted, iXML names, INFO.
+* **Per-channel files** at record time: `"<take> - 01 Kick.wav"` beside the take, listed
+  in the sidecar's `channelFiles`, finalized with the same cues/timecode; recovery
+  finalizes them too.
+
 ## Phase 1 in detail
 
 ### The file

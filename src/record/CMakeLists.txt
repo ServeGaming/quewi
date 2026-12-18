@@ -16,11 +16,15 @@ add_library(quewi_record STATIC
     CaptureSource.cpp
     ShowRecorder.h
     ShowRecorder.cpp
+    RecordingSession.h
+    RecordingSession.cpp
 )
 target_include_directories(quewi_record PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(quewi_record PUBLIC
     Qt6::Core
+    Qt6::Gui        # QColor / QUndoStack (RecordingSession)
     Qt6::Multimedia
+    quewi_audio     # RecordingSession: the audio editor's model + renderer
     rtmidi          # MTC: our own RtMidiIn with timing + sysex let through
 )
 target_include_directories(quewi_record PRIVATE ${rtmidi_SOURCE_DIR})

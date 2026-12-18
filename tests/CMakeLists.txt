@@ -206,6 +206,9 @@ target_sources(test_collab_ui PRIVATE
 quewi_add_test(record_formats  Qt6::Test quewi_record)
 quewi_add_test(record_timecode Qt6::Test quewi_record)
 quewi_add_test(show_recorder   Qt6::Test quewi_record)
+# Phase 2: open a take, its stems' mix, peaks, undo, playback (no device),
+# the audio editor on a stem, exports; alsoPerChannelFiles at record time.
+quewi_add_test(recording_session Qt6::Test quewi_record)
 
 # The Record Show window (ui::RecorderWindow) over the show recorder: what it
 # puts in the settings, prefills, and shows when it can't record. Same

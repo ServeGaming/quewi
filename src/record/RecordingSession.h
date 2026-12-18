@@ -26,6 +26,7 @@
 #include <functional>
 #include <memory>
 
+class QUndoStack;
 namespace quewi::audio { class AudioEditorModel; }
 
 namespace quewi::record {
@@ -40,7 +41,8 @@ struct StemMix {
     bool    mute = false;
     bool    solo = false;
     bool    hidden = false;        // folded away in the window, still exported if chosen
-    // Edits from the audio editor (AudioEditorModel JSON, timeline = take samples).
+    // Edits from the audio editor: {"version":1,"from":F,"to":T,"model":<AudioEditorModel
+    // JSON>}; the editor's timeline 0 is take sample F and its render replaces [F, T).
     // Empty = untouched. Applied on playback and export.
     QJsonObject edits;
     bool edited() const { return !edits.isEmpty(); }
@@ -96,7 +98,7 @@ public:
     // ── Mix, saved in the .quewirec ("mix"): ─────────────────────────────
     bool isDirty() const;
     bool save(QString *error = nullptr);       // writes only the sidecar; never the WAV
-    class QUndoStack *undoStack() const;
+    QUndoStack *undoStack() const;
 
     // ── Playback (streams from disk through quewi's audio output) ───────
     void play(qint64 fromSample);
