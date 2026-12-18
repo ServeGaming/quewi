@@ -166,6 +166,8 @@ public:
 
     // ── Writer ──────────────────────────────────────────────────────────
     std::unique_ptr<BwfWriter> writer;
+    // alsoPerChannelFiles: one mono writer per recorded channel (writer thread).
+    std::vector<std::unique_ptr<BwfWriter>> chanWriters;
     std::thread writerThread;
     std::atomic<bool> writerStop{ false };
     std::atomic<bool> writerFailed{ false };
@@ -407,6 +409,7 @@ public:
         const size_t N = size_t(recChannels);
         const size_t chunkFrames = size_t(std::max(1024, sampleRate / 10));
         std::vector<float> buf(chunkFrames * N);
+        std::vector<float> mono(chunkFrames);
         const qint64 patchNs = qint64(testing::hooks().sizePatchMs) * 1'000'000;
         qint64 lastPatch = steadyNowNs();
         auto failWith = [this](const QString &e) {
@@ -417,7 +420,17 @@ public:
         for (;;) {
             const size_t got = ring->pop(buf.data(), chunkFrames * N);
             if (got > 0) {
-                if (!writer->writeFrames(buf.data(), qint64(got / N))) { failWith(writer->errorString()); break; }
+                const size_t frames = got / N;
+                if (!writer->writeFrames(buf.data(), qint64(frames))) { failWith(writer->errorString()); break; }
+                bool chanOk = true;
+                for (size_t c = 0; c < chanWriters.size() && chanOk; ++c) {
+                    for (size_t f = 0; f < frames; ++f) mono[f] = buf[f * N + c];
+                    if (!chanWriters[c]->writeFrames(mono.data(), qint64(frames))) {
+                        failWith(chanWriters[c]->errorString());
+                        chanOk = false;
+                    }
+                }
+                if (!chanOk) break;
                 bytesOnDisk = writer->dataBytes();
                 if (const int stall = testing::writerStallMs().load(); stall > 0)
                     std::this_thread::sleep_for(std::chrono::milliseconds(stall));
@@ -428,6 +441,10 @@ public:
             const qint64 now = steadyNowNs();
             if (now - lastPatch >= patchNs) {
                 if (!writer->patchSizes()) { failWith(writer->errorString()); break; }
+                bool chanOk = true;
+                for (auto &cw : chanWriters)
+                    if (!cw->patchSizes()) { failWith(cw->errorString()); chanOk = false; break; }
+                if (!chanOk) break;
                 lastPatch = now;
             }
         }
@@ -738,6 +755,34 @@ public:
             lock.reset();
             return fail(err);
         }
+        chanWriters.clear();
+        if (s.alsoPerChannelFiles) {
+            BwfFormat mono = fmt;
+            mono.channels = 1;
+            for (int i = 0; i < fmt.channels; ++i) {
+                const QString path = meta::channelFilePath(meta.wavPath, i, meta.channelNames.value(i));
+                const TakeMeta cm = meta::channelFileMeta(meta, i, path);
+                auto w = std::make_unique<BwfWriter>();
+                if (testing::hooks().rf64Threshold > 0) w->setRf64Threshold(testing::hooks().rf64Threshold);
+                QString cErr;
+                if (!w->open(path, mono, meta::bext(cm), meta::ixml(cm), kIxmlReserve, meta::infoChunk(cm), &cErr)) {
+                    for (auto &cw : chanWriters) {
+                        const QString p = cw->path();
+                        cw->abandon();
+                        QFile::remove(p);
+                    }
+                    chanWriters.clear();
+                    writer->abandon();
+                    writer.reset();
+                    QFile::remove(meta.wavPath);
+                    ring.reset();
+                    lock.reset();
+                    return fail(QObject::tr("Couldn't create the file for channel %1: %2").arg(i + 1).arg(cErr));
+                }
+                meta.channelFiles << QFileInfo(path).fileName();
+                chanWriters.push_back(std::move(w));
+            }
+        }
         meta::writeJson(meta, nullptr);
 
         fileFrames = 0;
@@ -777,6 +822,12 @@ public:
             if (writerThread.joinable()) writerThread.join();
             writer->abandon();
             writer.reset();
+            for (auto &cw : chanWriters) {
+                const QString p = cw->path();
+                cw->abandon();
+                QFile::remove(p);
+            }
+            chanWriters.clear();
             ring.reset();
             QFile::remove(meta.wavPath);
             QFile::remove(meta::sidecarPath(meta.wavPath, QStringLiteral("quewirec")));
@@ -832,8 +883,21 @@ public:
             err = writerError;
         }
         writer->patchBext(meta::bext(meta));
-        const bool fin = writer->finalize(meta::cuePoints(meta), meta::ixml(meta));
+        const auto cues = meta::cuePoints(meta);
+        const bool fin = writer->finalize(cues, meta::ixml(meta));
         if (!fin && err.isEmpty()) err = writer->errorString();
+        // The per-channel copies: a failure is reported, but the take itself
+        // (the one file with every stem) is what "finalized" is about.
+        for (size_t i = 0; i < chanWriters.size(); ++i) {
+            auto &cw = chanWriters[i];
+            const TakeMeta cm = meta::channelFileMeta(meta, int(i), cw->path());
+            cw->patchBext(meta::bext(cm));
+            if (!cw->finalize(cues, meta::ixml(cm))) {
+                if (err.isEmpty()) err = cw->errorString();
+                ok = false;
+            }
+        }
+        chanWriters.clear();
         meta.finalized = fin;
         QString sideErr;
         if (!meta::writeSidecars(meta, &sideErr) && err.isEmpty()) err = sideErr;
@@ -1217,6 +1281,7 @@ RecorderSettings ShowRecorder::loadSettings()
     s.info.engineer = q.value(QStringLiteral("record/info/engineer")).toString();
     s.info.console = q.value(QStringLiteral("record/info/console")).toString();
     s.info.notes = q.value(QStringLiteral("record/info/notes")).toString();
+    s.alsoPerChannelFiles = q.value(QStringLiteral("record/alsoPerChannelFiles"), false).toBool();
 
     // Names are kept per device, by device channel.
     const QStringList byChannel =
@@ -1251,6 +1316,7 @@ void ShowRecorder::saveSettings(const RecorderSettings &s)
     q.setValue(QStringLiteral("record/info/engineer"), s.info.engineer);
     q.setValue(QStringLiteral("record/info/console"), s.info.console);
     q.setValue(QStringLiteral("record/info/notes"), s.info.notes);
+    q.setValue(QStringLiteral("record/alsoPerChannelFiles"), s.alsoPerChannelFiles);
 
     const QString key = QStringLiteral("record/channelNames/") + deviceKey(s.deviceId);
     QStringList byChannel = q.value(key).toStringList();
@@ -1307,6 +1373,16 @@ QStringList ShowRecorder::recoverUnfinished(const QString &folder)
         t.markers = kept;
         w.patchBext(meta::bext(t));
         t.finalized = w.finalize(meta::cuePoints(t), meta::ixml(t));
+        // The per-channel copies (alsoPerChannelFiles) were cut short too.
+        for (int i = 0; i < t.channelFiles.size(); ++i) {
+            const QString cp = dir.filePath(t.channelFiles[i]);
+            if (!QFileInfo::exists(cp)) continue;
+            BwfWriter cw;
+            if (!cw.openExisting(cp, nullptr)) continue;
+            const TakeMeta cm = meta::channelFileMeta(t, i, cp);
+            cw.patchBext(meta::bext(cm));
+            cw.finalize(meta::cuePoints(t), meta::ixml(cm));
+        }
         meta::writeSidecars(t, nullptr);
         lk.unlock();
         if (t.finalized) repaired << t.wavPath;

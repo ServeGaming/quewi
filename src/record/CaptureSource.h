@@ -73,6 +73,16 @@ struct Hooks {
     QString settingsFile;               // non-empty: an ini file instead of QSettings("ServeGaming","quewi")
     int tcGraceMs = 1500;               // how long LTC/MTC may take to show up
     int sizePatchMs = 2000;             // header size patch interval
+
+    // RecordingSession playback without an audio device (CI): play() opens no
+    // QAudioSink; while playing, playbackPull is set by the session and pulls
+    // the next `frames` stereo frames (interleaved L/R) exactly as the device
+    // would. Returns the frames written (the rest is silence).
+    bool playbackWithoutDevice = false;
+    std::function<qint64(float *stereo, qint64 frames)> playbackPull;
+    // RecordingSession: where the stem cache (audio extracted for the editor,
+    // peak caches that can't go next to the take) lives; "" = QStandardPaths.
+    QString sessionCacheDir;
 };
 Hooks &hooks();
 void resetHooks();

@@ -1,5 +1,7 @@
 #include "record/RecordingMeta.h"
 
+#include <QCryptographicHash>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -370,6 +372,11 @@ QJsonObject toJson(const TakeMeta &t)
     o[QStringLiteral("markers")] = markers;
     o[QStringLiteral("dropouts")] = drops;
     o[QStringLiteral("log")] = log;
+    if (!t.channelFiles.isEmpty()) {
+        QJsonArray files;
+        for (const auto &f : t.channelFiles) files.append(f);
+        o[QStringLiteral("channelFiles")] = files;
+    }
     return o;
 }
 
@@ -435,6 +442,7 @@ bool fromJson(const QJsonObject &o, TakeMeta *t)
                                     x.value(QStringLiteral("kind")).toString() };
     }
     for (const auto &v : o.value(QStringLiteral("log")).toArray()) m.log << v.toString();
+    for (const auto &v : o.value(QStringLiteral("channelFiles")).toArray()) m.channelFiles << v.toString();
     *t = m;
     return true;
 }
@@ -505,8 +513,54 @@ bool saveFile(const QString &path, const QByteArray &data, QString *error)
 
 bool writeJson(const TakeMeta &t, QString *error)
 {
-    return saveFile(sidecarPath(t.wavPath, QStringLiteral("quewirec")),
-                    QJsonDocument(toJson(t)).toJson(QJsonDocument::Indented), error);
+    const QString path = sidecarPath(t.wavPath, QStringLiteral("quewirec"));
+    QJsonObject o = toJson(t);
+    // Keep what others put in the sidecar (the stem mix, saved by a
+    // RecordingSession) — recovery rewrites the json too.
+    QFile old(path);
+    if (old.open(QIODevice::ReadOnly)) {
+        const QJsonObject prev = QJsonDocument::fromJson(old.readAll()).object();
+        for (auto it = prev.begin(); it != prev.end(); ++it)
+            if (!o.contains(it.key())) o.insert(it.key(), it.value());
+    }
+    old.close();
+    return saveFile(path, QJsonDocument(o).toJson(QJsonDocument::Indented), error);
+}
+
+QString fileSafe(const QString &s)
+{
+    QString out;
+    out.reserve(s.size());
+    for (QChar c : s) {
+        if (c.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(c)) out += QLatin1Char('-');
+        else out += c;
+    }
+    out = out.simplified();
+    while (out.endsWith(QLatin1Char('.')) || out.endsWith(QLatin1Char(' '))) out.chop(1);
+    return out;
+}
+
+QString channelFilePath(const QString &takeWavPath, int index, const QString &name)
+{
+    const QFileInfo fi(takeWavPath);
+    QString n = fileSafe(name);
+    if (n.isEmpty()) n = QStringLiteral("Ch %1").arg(index + 1);
+    return fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName()
+         + QStringLiteral(" - %1 ").arg(index + 1, 2, 10, QLatin1Char('0')) + n + QStringLiteral(".wav");
+}
+
+TakeMeta channelFileMeta(const TakeMeta &t, int index, const QString &path)
+{
+    TakeMeta m = t;
+    m.wavPath = path;
+    m.channels = { t.channels.value(index, index + 1) };
+    m.channelNames = { t.channelNames.value(index) };
+    m.channelFiles.clear();
+    // Its own FILE_UID, the same every time it's asked for (start and finalize).
+    m.fileUid = QString::fromLatin1(QCryptographicHash::hash((t.fileUid + QString::number(index)).toUtf8(),
+                                                             QCryptographicHash::Md5).toHex().toUpper());
+    m.codingHistory.replace(QLatin1String("M=multi"), QLatin1String("M=mono"));
+    return m;
 }
 
 bool writeSidecars(const TakeMeta &t, QString *error)

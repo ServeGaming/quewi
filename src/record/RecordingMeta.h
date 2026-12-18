@@ -64,6 +64,9 @@ struct TakeMeta {
     QByteArray umid;                // 32 bytes
     QString codingHistory;
     QStringList log;                // notable events, oldest first
+    // RecorderSettings::alsoPerChannelFiles: the mono files written beside the
+    // take (file names, in the take's folder), one per channel in file order.
+    QStringList channelFiles;
 
     double seconds() const { return sampleRate > 0 ? double(frames) / sampleRate : 0.0; }
 };
@@ -96,7 +99,16 @@ QByteArray csv(const TakeMeta &t);
 QByteArray cueLog(const TakeMeta &t);
 
 QString sidecarPath(const QString &wavPath, const QString &ext);   // ext "quewirec" / "csv" / "txt"
+// Keys the sidecar has that toJson() doesn't write (phase 2's "mix") are kept.
 bool writeJson(const TakeMeta &t, QString *error);
+
+// File-name safe on every OS ("<>:\"/\\|?*" and control characters → "-").
+QString fileSafe(const QString &s);
+// "<take> - <nn> <name>.wav" next to the take: channel `index` (0-based, file
+// order) as its own mono file (alsoPerChannelFiles; stem exports use it too).
+QString channelFilePath(const QString &takeWavPath, int index, const QString &name);
+// The take's metadata as it describes channel `index` alone, in `path`.
+TakeMeta channelFileMeta(const TakeMeta &t, int index, const QString &path);
 bool writeSidecars(const TakeMeta &t, QString *error);   // json + csv + txt
 
 } // namespace meta
