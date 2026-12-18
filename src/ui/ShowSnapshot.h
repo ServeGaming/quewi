@@ -116,6 +116,7 @@ struct ShowSnapshot {
     std::vector<ShowRunningCue> running;     // playing now, newest first
 
     bool paused = false;        // everything paused (Pause)
+    bool fadePaused = false;    // fading out to a pause, or paused by it (Fade In & Resume is next)
     bool triggersArmed = true;
     std::vector<ShowUpcomingHit> hits;       // soonest first
     ShowDeskStatus desk;

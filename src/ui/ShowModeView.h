@@ -194,6 +194,8 @@ public:
 
     void setPauseAllowed(bool allowed);
     void setFadeAllAllowed(bool allowed);
+    // Hold Fade All ~0.5 s = fade out and pause (fadeAllHeld); off = plain Fade All.
+    void setHoldFadeEnabled(bool on) { m_holdFadeEnabled = on; }
 
     // The show stopwatch (header chip). Click = start/pause, right-click =
     // reset; exposed so tests and MainWindow can drive it.
@@ -210,6 +212,8 @@ signals:
     void lightsStopPressed();        // … and its Stop
     void pausePressed();
     void fadeAllPressed();
+    void fadeAllHeld();
+    void fadeInPressed();
     void panicPressed();
     void exitRequested();
     void armedToggled(bool on);
@@ -351,6 +355,11 @@ private:
     QPushButton *m_lightsStop = nullptr;
     QPushButton *m_pause = nullptr;
     QPushButton *m_fadeAll = nullptr;
+    bool    m_holdFadeEnabled = false;
+    bool    m_holdFired = false;
+    bool    m_blinkOn = false;
+    QTimer *m_holdTimer = nullptr;
+    QTimer *m_blinkTimer = nullptr;
     QPushButton *m_panic = nullptr;
 
     QBoxLayout *m_header = nullptr;

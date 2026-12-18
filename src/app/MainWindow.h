@@ -420,6 +420,7 @@ private:
     void rebuildListGoButtons();
     void refreshListGoStates();
     void applyTransportPrefs();
+    double fadePauseSeconds() const;
     // License + collaboration-guest checks shared by every local GO. false =
     // handled (refused or forwarded to the host); true = fire locally.
     bool goPreflight();
@@ -515,6 +516,8 @@ private:
     QAction *m_actGo       = nullptr;
     QAction *m_actPause    = nullptr;
     QAction *m_actFadeAll  = nullptr;
+    QAction *m_actFadePause    = nullptr;
+    QAction *m_actFadeInResume = nullptr;
     QAction *m_actPanic    = nullptr;
 
     ui::ShortcutManager *m_shortcuts = nullptr;

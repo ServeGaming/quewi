@@ -292,7 +292,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_actPause->setShortcutContext(Qt::ApplicationShortcut);
     connect(m_actPause, &QAction::triggered, this, [this] {
         if (!m_goEngine) return;
-        if (m_goEngine->isPaused()) {
+        if (m_goEngine->isFadePaused()) {
+            m_goEngine->fadeInAndResume(fadePauseSeconds());
+            statusBar()->showMessage(tr("Fading back in"), 2000);
+        } else if (m_goEngine->isPaused()) {
             m_goEngine->resumeAll();
             statusBar()->showMessage(tr("Resumed"), 2000);
         } else {
@@ -311,6 +314,30 @@ MainWindow::MainWindow(QWidget *parent)
         statusBar()->showMessage(tr("Fade All: 2 s fade-out of sound, video and lights"), 3000);
     });
 
+    // Fade & Pause: the music fades out and pauses; Fade In & Resume brings it
+    // back (and what the Fade All button does on a hold / while fade-paused).
+    m_actFadePause = new QAction(tr("Fade && Pause"), this);
+    addAction(m_actFadePause);
+    m_actFadePause->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_actFadePause, &QAction::triggered, this, [this] {
+        if (!m_goEngine || m_goEngine->isFadePaused()) return;
+        m_goEngine->setFadePauseSeconds(fadePauseSeconds());
+        m_goEngine->fadeOutAndPause(fadePauseSeconds());
+        statusBar()->showMessage(tr("Fading out and pausing — Fade In or Resume to bring it back"), 4000);
+    });
+    m_actFadeInResume = new QAction(tr("Fade In && Resume"), this);
+    addAction(m_actFadeInResume);
+    m_actFadeInResume->setShortcutContext(Qt::ApplicationShortcut);
+    connect(m_actFadeInResume, &QAction::triggered, this, [this] {
+        if (!m_goEngine) return;
+        if (m_goEngine->isFadePaused()) {
+            m_goEngine->fadeInAndResume(fadePauseSeconds());
+            statusBar()->showMessage(tr("Fading back in"), 2000);
+        } else if (m_goEngine->isPaused()) {
+            m_goEngine->resumeAll();
+        }
+    });
+
     // Register every meaningful shortcut. Defaults match what was
     // previously hard-coded; users can rebind via Tools → Shortcuts.
     auto regAction = [this](const char *id, const char *label, QAction *a, const QKeySequence &def) {
@@ -321,6 +348,8 @@ MainWindow::MainWindow(QWidget *parent)
     regAction("transport.panic",    "Panic",    m_actPanic,   QKeySequence(QStringLiteral("Esc")));
     regAction("transport.pause",    "Pause",    m_actPause,   QKeySequence(QStringLiteral("Ctrl+.")));
     regAction("transport.fadeall",  "Fade All", m_actFadeAll, QKeySequence(QStringLiteral("Ctrl+Shift+.")));
+    regAction("transport.fadepause",    "Fade & Pause",      m_actFadePause,    QKeySequence());
+    regAction("transport.fadeinresume", "Fade In & Resume",  m_actFadeInResume, QKeySequence());
 
     // GO Lights — the Matrix List's own button for the desk's next cue. Not
     // in a menu Show Mode locks, and a no-op unless the Matrix List is up.
@@ -397,6 +426,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_showModeView, &ui::ShowModeView::lightsStopPressed, this, &MainWindow::lightsStop);
     connect(m_showModeView, &ui::ShowModeView::pausePressed, m_actPause, &QAction::trigger);
     connect(m_showModeView, &ui::ShowModeView::fadeAllPressed, m_actFadeAll, &QAction::trigger);
+    connect(m_showModeView, &ui::ShowModeView::fadeAllHeld, m_actFadePause, &QAction::trigger);
+    connect(m_showModeView, &ui::ShowModeView::fadeInPressed, m_actFadeInResume, &QAction::trigger);
     connect(m_showModeView, &ui::ShowModeView::panicPressed, m_actPanic, &QAction::trigger);
     connect(m_showModeView, &ui::ShowModeView::exitRequested, this, [this] {
         if (!m_actShowMode || !m_showMode) return;
@@ -822,6 +853,10 @@ void MainWindow::buildLayout()
             m_actPause, &QAction::trigger);
     connect(m_transport, &ui::TransportBar::fadeAllPressed,
             m_actFadeAll, &QAction::trigger);
+    connect(m_transport, &ui::TransportBar::fadeAllHeld,
+            m_actFadePause, &QAction::trigger);
+    connect(m_transport, &ui::TransportBar::fadeInPressed,
+            m_actFadeInResume, &QAction::trigger);
     connect(m_transport, &ui::TransportBar::goBothPressed,
             m_actGoBoth, &QAction::trigger);
     connect(m_transport, &ui::TransportBar::advancePressed, this, &MainWindow::requestAdvance);
@@ -847,6 +882,10 @@ void MainWindow::buildLayout()
     // The Pause button reads "Resume" while everything is paused.
     connect(m_goEngine.get(), &GoEngine::pausedChanged,
             m_transport, &ui::TransportBar::setPaused);
+    // …and both Pause and Fade All blink (Fade All reads "Fade In") from the
+    // moment a Fade & Pause starts until the music is fading back up.
+    connect(m_goEngine.get(), &GoEngine::fadePauseChanged,
+            m_transport, &ui::TransportBar::setFadePaused);
 
     // Cross-list cue links, mix side: a DCA cue firing fires its linked
     // playback cue too (bidirectional with the GoEngine hook above).
@@ -2604,6 +2643,8 @@ void MainWindow::applyShowMode()
     const bool allowPause = smSettings
         .value(QStringLiteral("showmode/allowPause"), true).toBool();
     if (m_actPause) m_actPause->setEnabled(!m_showMode || allowPause);
+    if (m_actFadePause) m_actFadePause->setEnabled(!m_showMode || allowPause);
+    if (m_actFadeInResume) m_actFadeInResume->setEnabled(!m_showMode || allowPause);
 
     updateTitle();
     statusBar()->showMessage(m_showMode ? tr("SHOW MODE — editing locked")
@@ -3732,6 +3773,16 @@ void MainWindow::applyTransportPrefs()
     for (auto b : ui::TransportBar::allButtons())
         m_transport->setButtonShown(b, s.value(ui::TransportBar::settingsKey(b), true).toBool());
     m_transport->setListGoEnabled(s.value(ui::TransportBar::listGoSettingsKey(), true).toBool());
+    const bool hold = s.value(QStringLiteral("transport/holdFadePause"), true).toBool();
+    m_transport->setHoldFadeEnabled(hold);
+    if (m_showModeView) m_showModeView->setHoldFadeEnabled(hold);
+    if (m_goEngine) m_goEngine->setFadePauseSeconds(fadePauseSeconds());
+}
+
+double MainWindow::fadePauseSeconds() const
+{
+    QSettings s(QStringLiteral("ServeGaming"), QStringLiteral("quewi"));
+    return std::clamp(s.value(QStringLiteral("transport/fadePauseSeconds"), 2.0).toDouble(), 0.5, 10.0);
 }
 
 #if 0
@@ -4139,6 +4190,7 @@ ui::ShowSnapshot MainWindow::buildShowSnapshot() const
         }
     }
     s.paused = m_goEngine && m_goEngine->isPaused();
+    s.fadePaused = m_goEngine && m_goEngine->isFadePaused();
     s.triggersArmed = !m_goEngine || m_goEngine->triggersArmed();
     if (m_goEngine) {
         for (const auto &u : m_goEngine->upcomingTriggers(24)) {
@@ -4451,6 +4503,22 @@ void MainWindow::registerOscRemoteHandlers()
             statusBar()->showMessage(tr("Paused via OSC"), 2000);
         }, Qt::QueuedConnection);
     });
+    // /quewi/fadePause [seconds] fades the music out and pauses; /quewi/fadeResume
+    // [seconds] resumes and fades it back up. Same as holding Fade All.
+    sub("/quewi/fadePause", [this](const osc::Message &m) {
+        const double dur = osc::firstNumber(m).value_or(fadePauseSeconds());
+        QMetaObject::invokeMethod(this, [this, dur]{
+            if (m_goEngine) m_goEngine->fadeOutAndPause(dur);
+            statusBar()->showMessage(tr("Fade & Pause via OSC"), 2000);
+        }, Qt::QueuedConnection);
+    });
+    sub("/quewi/fadeResume", [this](const osc::Message &m) {
+        const double dur = osc::firstNumber(m).value_or(fadePauseSeconds());
+        QMetaObject::invokeMethod(this, [this, dur]{
+            if (m_goEngine) m_goEngine->fadeInAndResume(dur);
+            statusBar()->showMessage(tr("Fade In & Resume via OSC"), 2000);
+        }, Qt::QueuedConnection);
+    });
     sub("/quewi/resume", [this](const osc::Message &) {
         QMetaObject::invokeMethod(this, [this]{
             if (m_goEngine) m_goEngine->resumeAll();
@@ -4699,6 +4767,15 @@ void MainWindow::registerOscRemoteHandlers()
     // Designed so a remote that just reconnected can rebuild its
     // "now playing" view without replaying the notification stream.
     // ────────────────────────────────────────────────────────────
+    // /quewi/query/transport → /quewi/reply/transport s (JSON)
+    //   { paused, fadePaused }   fadePaused = fading out to a pause, or paused by it
+    sub("/quewi/query/transport", [this, replyToSender](const osc::Message &) {
+        const QJsonObject o{
+            { QStringLiteral("paused"),     m_goEngine && m_goEngine->isPaused() },
+            { QStringLiteral("fadePaused"), m_goEngine && m_goEngine->isFadePaused() } };
+        replyToSender(QStringLiteral("/quewi/reply/transport"),
+            { osc::Argument::s(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))) });
+    });
     sub("/quewi/query/playingCues",
         [this, replyToSender](const osc::Message &) {
         QJsonArray arr;
@@ -4718,6 +4795,8 @@ void MainWindow::registerOscRemoteHandlers()
                     m_audioEngine->isPaused(v.id)
                         ? QStringLiteral("paused")
                         : QStringLiteral("playing"));
+                o.insert(QStringLiteral("gainDb"), v.gainDb);
+                o.insert(QStringLiteral("position"), v.positionSeconds);
                 arr.append(o);
             }
         }

@@ -233,6 +233,94 @@ private slots:
         QCOMPARE(ui::TransportBar::settingsKey(ui::TransportBar::Button::Go), QStringLiteral("transport/showGo"));
         QCOMPARE(ui::TransportBar::listGoSettingsKey(), QStringLiteral("transport/listGoButtons"));
     }
+
+    // Hold Fade All: a short click is the plain Fade All; held ~0.5 s it asks
+    // for fade-and-pause instead and the release is not also a Fade All.
+    void holdingFadeAllFadesAndPauses()
+    {
+        ui::TransportBar bar;
+        bar.resize(1100, 120);
+        bar.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&bar));
+        auto *fade = bar.findChildren<QPushButton *>().value(0);
+        for (auto *b : bar.findChildren<QPushButton *>())
+            if (b->text() == QStringLiteral("Fade All")) fade = b;
+        QVERIFY(fade && fade->text() == QStringLiteral("Fade All"));
+        QSignalSpy plain(&bar, &ui::TransportBar::fadeAllPressed);
+        QSignalSpy held(&bar, &ui::TransportBar::fadeAllHeld);
+        QSignalSpy in(&bar, &ui::TransportBar::fadeInPressed);
+
+        // Off (the bar's own default): a long press is still a plain Fade All.
+        QVERIFY(!bar.holdFadeEnabled());
+        QTest::mousePress(fade, Qt::LeftButton);
+        QTest::qWait(700);
+        QTest::mouseRelease(fade, Qt::LeftButton);
+        QCOMPARE(held.count(), 0);
+        QCOMPARE(plain.count(), 1);
+
+        bar.setHoldFadeEnabled(true);
+        QTest::mouseClick(fade, Qt::LeftButton);            // quick click
+        QCOMPARE(plain.count(), 2);
+        QCOMPARE(held.count(), 0);
+
+        QTest::mousePress(fade, Qt::LeftButton);
+        QTest::qWait(250);
+        QCOMPARE(held.count(), 0);                          // not yet
+        QTest::qWait(450);                                  // past 500 ms, still down
+        QCOMPARE(held.count(), 1);
+        QTest::mouseRelease(fade, Qt::LeftButton);
+        QCOMPARE(plain.count(), 2);                         // the release is not a Fade All
+        QCOMPARE(held.count(), 1);
+
+        // …and the next ordinary click is a normal one again.
+        QTest::mouseClick(fade, Qt::LeftButton);
+        QCOMPARE(plain.count(), 3);
+        QCOMPARE(in.count(), 0);
+    }
+
+    void fadePausedTurnsIntoFadeInAndBlinks()
+    {
+        ui::TransportBar bar;
+        bar.resize(1100, 120);
+        bar.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&bar));
+        QPushButton *fade = nullptr, *pause = nullptr;
+        for (auto *b : bar.findChildren<QPushButton *>()) {
+            if (b->text() == QStringLiteral("Fade All")) fade = b;
+            if (b->text() == QStringLiteral("Pause")) pause = b;
+        }
+        QVERIFY(fade && pause);
+        QVERIFY(!bar.blinking());
+        QSignalSpy plain(&bar, &ui::TransportBar::fadeAllPressed);
+        QSignalSpy in(&bar, &ui::TransportBar::fadeInPressed);
+
+        bar.setFadePaused(true);
+        QCOMPARE(fade->text(), QStringLiteral("Fade In"));
+        QCOMPARE(pause->text(), QStringLiteral("Resume"));
+        QVERIFY(bar.blinking());
+        // The pulse: it must change phase, and slowly (about once a second).
+        const bool a = bar.blinkLit();
+        QTest::qWait(600);
+        QVERIFY(bar.blinkLit() != a);
+        QTest::qWait(600);
+        QCOMPARE(bar.blinkLit(), a);
+
+        QTest::mouseClick(fade, Qt::LeftButton);            // Fade In is its own request
+        QCOMPARE(in.count(), 1);
+        QCOMPARE(plain.count(), 0);
+
+        bar.setFadePaused(false);
+        QCOMPARE(fade->text(), QStringLiteral("Fade All"));
+        QCOMPARE(pause->text(), QStringLiteral("Pause"));
+        QVERIFY(!bar.blinking());
+        QVERIFY(!bar.blinkLit());
+
+        // A plain Pause still labels itself, and fade-paused wins over it.
+        bar.setPaused(true);
+        QCOMPARE(pause->text(), QStringLiteral("Resume"));
+        bar.setPaused(false);
+        QCOMPARE(pause->text(), QStringLiteral("Pause"));
+    }
 };
 
 QTEST_MAIN(TransportBarTests)

@@ -4,6 +4,14 @@
 
 ### New
 
+- **Hold Fade All to fade out and pause.** Press and hold **Fade All** and the
+  music fades out and pauses, lights untouched. Fade All turns into **Fade In**,
+  Pause turns into **Resume**, and both blink; press either to fade the music
+  back up to where it was. On by default, with a fade-time setting, in
+  **Preferences → GO buttons**. Also bindable keys, and OSC
+  `/quewi/fadePause` and `/quewi/fadeResume`.
+  [Hold Fade All →](../using-quewi/transport.md#hold-fade-all-fade-out-and-pause)
+
 - **Waveforms in the ACTIVE strip.** Click **Waveform** on the ACTIVE strip
   (or **View → Waveforms in Active Strip**) to show each playing track's live
   waveform with a playhead instead of the thin bar. Click anywhere on it to

@@ -235,6 +235,118 @@ private slots:
         QVERIFY(!r.go.isPaused());
         QVERIFY(sent.isEmpty());
     }
+
+    // ── Fade & Pause ────────────────────────────────────────────────
+    // A pending pre-wait stands in for "something to freeze" (the level ramps
+    // themselves are driven in tests/e2e/fade_pause.py with a real voice).
+    void fadePauseFadesThenPausesAndFadeInResumes()
+    {
+        QTemporaryDir dir;
+        Rig r(writeWav(dir.path()));
+        r.memoA->setField(QStringLiteral("preWait"), 30.0);
+        r.go.fire(r.memoA);
+        QSignalSpy state(&r.go, &GoEngine::fadePauseChanged);
+
+        r.go.fadeOutAndPause(0.2);
+        QVERIFY(r.go.isFadePaused());             // the UI can switch at once…
+        QVERIFY(r.go.isFadingOut());
+        QVERIFY(!r.go.isPaused());                // …but the pause waits for the ramp
+        QCOMPARE(state.count(), 1);
+        QCOMPARE(state.last().at(0).toBool(), true);
+        QTRY_VERIFY_WITH_TIMEOUT(r.go.isPaused(), 3000);
+        QVERIFY(r.go.isFadePaused());
+        QVERIFY(!r.go.isFadingOut());
+
+        r.go.fadeInAndResume(0.2);
+        QVERIFY(!r.go.isFadePaused());
+        QVERIFY(!r.go.isPaused());
+        QCOMPARE(state.count(), 2);
+        QCOMPARE(state.last().at(0).toBool(), false);
+        r.go.cancelAll(0.05);
+    }
+
+    void fadeInWhileFadingOutCancelsThePause()
+    {
+        QTemporaryDir dir;
+        Rig r(writeWav(dir.path()));
+        r.memoA->setField(QStringLiteral("preWait"), 30.0);
+        r.go.fire(r.memoA);
+        r.go.fadeOutAndPause(0.6);
+        QTest::qWait(150);
+        r.go.fadeInAndResume(0.2);
+        QVERIFY(!r.go.isFadePaused());
+        QTest::qWait(900);                         // well past when the pause would have hit
+        QVERIFY(!r.go.isPaused());
+        QVERIFY(!r.go.isFadePaused());
+        r.go.cancelAll(0.05);
+    }
+
+    void aPlainResumeWhileFadePausedFadesBackIn()
+    {
+        QTemporaryDir dir;
+        Rig r(writeWav(dir.path()));
+        r.memoA->setField(QStringLiteral("preWait"), 30.0);
+        r.go.fire(r.memoA);
+        r.go.setFadePauseSeconds(0.2);
+        r.go.fadeOutAndPause(0.2);
+        QTRY_VERIFY_WITH_TIMEOUT(r.go.isPaused(), 3000);
+        r.go.resumeAll();                          // the Pause button's Resume
+        QVERIFY(!r.go.isPaused());
+        QVERIFY(!r.go.isFadePaused());
+        r.go.cancelAll(0.05);
+    }
+
+    void panicAndFadeAllClearTheFadePause()
+    {
+        QTemporaryDir dir;
+        Rig r(writeWav(dir.path()));
+        for (int how = 0; how < 2; ++how) {
+            r.memoA->setField(QStringLiteral("preWait"), 30.0);
+            r.go.fire(r.memoA);
+            QSignalSpy state(&r.go, &GoEngine::fadePauseChanged);
+            r.go.fadeOutAndPause(0.2);
+            QTRY_VERIFY_WITH_TIMEOUT(r.go.isPaused(), 3000);
+            if (how == 0) r.go.cancelAll(0.05); else r.go.fadeAll(0.1);
+            QVERIFY(!r.go.isFadePaused());
+            QVERIFY(!r.go.isPaused());
+            QCOMPARE(state.last().at(0).toBool(), false);
+        }
+    }
+
+    void nothingLeftToPauseClearsTheState()
+    {
+        QTemporaryDir dir;
+        Rig r(writeWav(dir.path()));
+        r.go.fadeOutAndPause(0.1);                 // nothing plays, nothing waits
+        QVERIFY(r.go.isFadePaused());
+        QTRY_VERIFY_WITH_TIMEOUT(!r.go.isFadePaused(), 3000);
+        QVERIFY(!r.go.isPaused());
+    }
+
+    void fadePauseIsForwardedToGuestsAsItsOwnTransport()
+    {
+        QTemporaryDir dir;
+        Rig r(writeWav(dir.path()));
+        r.memoA->setField(QStringLiteral("preWait"), 30.0);
+        r.go.fire(r.memoA);
+        QList<QPair<QString, double>> sent;
+        r.go.setTransportForwarder([&](const QString &what, double s) { sent.append({ what, s }); });
+        r.go.fadeOutAndPause(0.25);
+        QTRY_VERIFY_WITH_TIMEOUT(r.go.isPaused(), 3000);
+        r.go.fadeInAndResume(0.3);
+        QCOMPARE(sent.size(), 2);                  // no stray "pause" / "resume"
+        QCOMPARE(sent[0], qMakePair(QStringLiteral("fadePause"), 0.25));
+        QCOMPARE(sent[1], qMakePair(QStringLiteral("fadeResume"), 0.3));
+        // Ordered by the host: obeyed, not passed on.
+        sent.clear();
+        r.go.applyTransport(QStringLiteral("fadePause"), 0.2);
+        QVERIFY(r.go.isFadePaused());
+        QTRY_VERIFY_WITH_TIMEOUT(r.go.isPaused(), 3000);
+        r.go.applyTransport(QStringLiteral("fadeResume"), 0.2);
+        QVERIFY(!r.go.isFadePaused() && !r.go.isPaused());
+        QVERIFY(sent.isEmpty());
+        r.go.cancelAll(0.05);
+    }
 };
 
 QTEST_MAIN(GoRemoteTests)

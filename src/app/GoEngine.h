@@ -111,8 +111,26 @@ public:
     // them all up again. Lights are left as they are. (Pause used to be a
     // disguised panic: it stopped the audio for good and blacked out the rig.)
     void pauseAll();
+    // While fade-paused, resumeAll() is fadeInAndResume() (never a snap back
+    // to full level).
     void resumeAll();
     bool isPaused() const { return m_paused; }
+
+    // FADE & PAUSE: ramp every playing audio voice (a video's soundtrack too)
+    // to silence over `seconds`, remembering each one's level, then pauseAll().
+    // Voices stay alive with their positions; pre-waits / continues freeze as
+    // with Pause. Lights are not touched — it is for music. FADE IN & RESUME
+    // undoes it: resumeAll() and ramp each remembered voice back up to the
+    // level it had. Pressing fade-in while still fading out cancels the
+    // pending pause and ramps up from wherever the voice is.
+    void fadeOutAndPause(double seconds);
+    void fadeInAndResume(double seconds);
+    // True from the moment a fade-out starts until fade-in begins (so the UI
+    // can switch the instant the operator presses): fading out OR paused by it.
+    bool isFadePaused() const { return m_fadeOut || m_fadePaused; }
+    bool isFadingOut() const { return m_fadeOut; }
+    // Used when resumeAll() has to pick a fade time itself (plain Resume).
+    void setFadePauseSeconds(double s) { m_fadePauseSeconds = s > 0.05 ? s : 0.05; }
 
     // Where the playhead belongs after GO fired `fired`: past the whole
     // auto-continue / auto-follow chain (those cues fire on their own) and
@@ -195,6 +213,9 @@ signals:
     void statusMessage(const QString &msg);
     void gotoRequested(quewi::core::CueId targetId);
     void pausedChanged(bool paused);
+    // Fade & Pause began (true) / Fade In & Resume began or it was cleared
+    // (false). True covers the fade-out ramp as well as the paused time after.
+    void fadePauseChanged(bool fadePaused);
     // A playing song sent one of its triggers. owner is the cue that was
     // fired (the video cue for a video's soundtrack); exit = a range's end.
     void triggerFired(quewi::cues::Cue *owner, const QUuid &triggerId,
@@ -228,6 +249,9 @@ private:
     // A child of a running group finished; finishes the group when it's the last.
     void noteChildFinished(cues::Cue *child);
     void clearPauseState();
+    void resumeNow();                 // the plain resume, no fade logic
+    void clearFadePause();            // drop fade-pause state (panic, Fade All, a clean end)
+    void onFadeTimer();
     // Every delayed action goes through here so Panic cancels it and Pause
     // freezes it. (Some used to be untracked QTimer::singleShots: a Wait's
     // "finished" timer survived a panic and could release a later follow early.)
@@ -275,6 +299,17 @@ private:
     QList<quint64>       m_pausedAudio;
     QList<quint64>       m_pausedVideo;
     QHash<QTimer *, int> m_frozenTimers;
+
+    // Fade & Pause. m_fadeOut = ramping down, the pause still pending;
+    // m_fadePaused = the ramp ended and pauseAll() ran; m_fadeIn = the ramp
+    // back up (levels are kept until it ends). m_fadeLevels: each voice's
+    // level before the ramp, by voice id.
+    bool                 m_fadeOut = false;
+    bool                 m_fadePaused = false;
+    bool                 m_fadeIn = false;
+    double               m_fadePauseSeconds = 2.0;
+    QHash<quint64, double> m_fadeLevels;
+    QTimer              *m_fadeTimer = nullptr;
 
     // Nesting depth of synchronous fires (Start / Group children / links).
     // Past a limit, fires bounce through the event loop instead of

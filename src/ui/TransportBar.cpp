@@ -4,7 +4,11 @@
 #include "ui/AnimatedButton.h"
 #include "ui/Theme.h"
 
+#include <QEvent>
 #include <QHBoxLayout>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QTimer>
 #include <QLabel>
 #include <QPushButton>
 #include <QFontMetrics>
@@ -28,6 +32,29 @@ QColor tintOver(const QColor &base, const QColor &c, float a)
                             base.greenF() * (1 - a) + c.greenF() * a,
                             base.blueF()  * (1 - a) + c.blueF()  * a);
 }
+
+// The "keep holding" fill painted over Fade All: a left-to-right amber wash.
+class HoldFill : public QWidget {
+public:
+    explicit HoldFill(QWidget *p) : QWidget(p)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+    }
+    double progress = 0.0;
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QColor c = Theme::tokens().warn;
+        c.setAlpha(120);
+        p.setBrush(c);
+        p.setPen(Qt::NoPen);
+        p.setClipRect(0, 0, int(width() * progress), height());
+        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
+    }
+};
 } // namespace
 
 TransportBar::TransportBar(QWidget *parent)
@@ -216,16 +243,150 @@ TransportBar::TransportBar(QWidget *parent)
     connect(m_advance,  &QPushButton::clicked, this, &TransportBar::advancePressed);
     connect(m_panic,    &QPushButton::clicked, this, &TransportBar::panicPressed);
     connect(m_pause,    &QPushButton::clicked, this, &TransportBar::pausePressed);
-    connect(m_fadeAll,  &QPushButton::clicked, this, &TransportBar::fadeAllPressed);
+    connect(m_fadeAll,  &QPushButton::clicked, this, [this] {
+        // The release that ends a hold must not also be a plain Fade All.
+        if (m_holdFired) { m_holdFired = false; return; }
+        if (m_fadePaused) emit fadeInPressed();
+        else              emit fadeAllPressed();
+    });
+
+    m_holdFill = new HoldFill(m_fadeAll);
+    m_holdTimer = new QTimer(this);
+    m_holdTimer->setSingleShot(true);
+    m_holdTimer->setInterval(kHoldMs);
+    connect(m_holdTimer, &QTimer::timeout, this, [this] {
+        m_holdFired = true;
+        stopHold();
+        emit fadeAllHeld();
+    });
+    m_holdTick = new QTimer(this);
+    m_holdTick->setInterval(30);
+    connect(m_holdTick, &QTimer::timeout, this, &TransportBar::holdTick);
+    m_fadeAll->installEventFilter(this);
+
+    m_blinkTimer = new QTimer(this);
+    m_blinkTimer->setInterval(500);   // on 0.5 s, off 0.5 s: a calm 1 Hz
+    connect(m_blinkTimer, &QTimer::timeout, this, [this] {
+        m_blinkLit = !m_blinkLit;
+        applyBlinkColors();
+    });
+}
+
+bool TransportBar::blinking() const { return m_blinkTimer && m_blinkTimer->isActive(); }
+
+void TransportBar::setHoldFadeEnabled(bool on)
+{
+    m_holdFadeEnabled = on;
+    if (!on) stopHold();
+    if (m_fadeAll)
+        m_fadeAll->setToolTip(m_fadePaused ? tr("Fade the music back in and resume")
+                              : on ? tr("Fade every running cue out over 2 seconds. "
+                                        "Hold to fade out and pause the music instead.")
+                                   : tr("Fade every running cue out over 2 seconds"));
+}
+
+void TransportBar::stopHold()
+{
+    if (m_holdTimer) m_holdTimer->stop();
+    if (m_holdTick)  m_holdTick->stop();
+    if (m_holdFill)  m_holdFill->hide();
+}
+
+void TransportBar::holdTick()
+{
+    if (auto *f = static_cast<HoldFill *>(m_holdFill)) {
+        f->progress = std::min(1.0, m_holdClock.elapsed() / double(kHoldMs));
+        f->update();
+    }
+}
+
+bool TransportBar::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == m_fadeAll) {
+        switch (e->type()) {
+        case QEvent::MouseButtonPress: {
+            auto *me = static_cast<QMouseEvent *>(e);
+            m_holdFired = false;
+            if (m_holdFadeEnabled && !m_fadePaused && me->button() == Qt::LeftButton) {
+                m_holdClock.start();
+                m_holdFill->setGeometry(m_fadeAll->rect());
+                static_cast<HoldFill *>(m_holdFill)->progress = 0.0;
+                m_holdFill->show();
+                m_holdFill->raise();
+                m_holdTimer->start();
+                m_holdTick->start();
+            }
+            break;
+        }
+        case QEvent::MouseButtonRelease:
+        case QEvent::Hide:
+            stopHold();
+            break;
+        default: break;
+        }
+    }
+    return QWidget::eventFilter(o, e);
+}
+
+void TransportBar::setFadePaused(bool fadePaused)
+{
+    if (m_fadePaused == fadePaused) return;
+    m_fadePaused = fadePaused;
+    stopHold();
+    refreshFadeUi();
+}
+
+void TransportBar::refreshFadeUi()
+{
+    if (!m_pause || !m_fadeAll) return;
+    const bool resumeLabel = m_paused || m_fadePaused;
+    m_pause->setText(resumeLabel ? tr("Resume") : tr("Pause"));
+    m_pause->setToolTip(m_fadePaused ? tr("Fade the music back in and resume")
+                        : m_paused  ? tr("Resume everything that was paused")
+                                    : tr("Pause all playing sound and video, and any "
+                                         "pending waits; press again to resume"));
+    m_fadeAll->setText(m_fadePaused ? tr("Fade In") : tr("Fade All"));
+    setHoldFadeEnabled(m_holdFadeEnabled);   // refreshes the tooltip
+    if (m_fadePaused) {
+        m_blinkLit = true;
+        m_blinkTimer->start();
+    } else {
+        m_blinkTimer->stop();
+        m_blinkLit = false;
+    }
+    applyBlinkColors();
+}
+
+void TransportBar::applyBlinkColors()
+{
+    const auto &tk = Theme::tokens();
+    auto *pb = static_cast<AnimatedButton *>(m_pause);
+    auto *fb = static_cast<AnimatedButton *>(m_fadeAll);
+    const bool lit = m_fadePaused && m_blinkLit;
+    if (lit) {
+        // The lit half of the pulse: both buttons wash amber.
+        const QColor bg = tintOver(tk.bgPanel, tk.warn, 0.62f);
+        pb->setColors(bg, tintOver(tk.bgPanel, tk.warn, 0.75f), tintOver(tk.bgPanel, tk.warn, 0.5f),
+                      tk.warnBright);
+        pb->setBorderColor(tk.warnBright);
+        fb->setColors(bg, tintOver(tk.bgPanel, tk.warn, 0.75f), tintOver(tk.bgPanel, tk.warn, 0.5f),
+                      tk.warnBright);
+        fb->setBorderColor(tk.warnBright);
+    } else {
+        pb->setColors(QColor(0x34, 0x30, 0x2C), QColor(0x40, 0x3A, 0x34),
+                      QColor(0x2A, 0x28, 0x25), QColor(0xE8, 0xE2, 0xD4));
+        pb->setBorderColor(m_fadePaused ? tk.warn : QColor(0x4A, 0x44, 0x3D));
+        fb->setColors(tintOver(tk.bgPanel, tk.warn, 0.16f), tintOver(tk.bgPanel, tk.warn, 0.32f),
+                      tintOver(tk.bgPanel, tk.warn, 0.10f), tk.warnBright);
+        fb->setBorderColor(tk.warn);
+    }
 }
 
 void TransportBar::setPaused(bool paused)
 {
     if (!m_pause) return;
-    m_pause->setText(paused ? tr("Resume") : tr("Pause"));
-    m_pause->setToolTip(paused ? tr("Resume everything that was paused")
-                               : tr("Pause all playing sound and video, and any "
-                                    "pending waits; press again to resume"));
+    m_paused = paused;
+    refreshFadeUi();
 }
 
 void TransportBar::setDcaGoState(bool ready, const QString &tooltip)

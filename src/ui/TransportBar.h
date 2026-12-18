@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QList>
 #include <QPointer>
 #include <QString>
@@ -9,6 +10,7 @@ class QHBoxLayout;
 class QLabel;
 class QPushButton;
 class QScrollArea;
+class QTimer;
 class QWidget;
 
 namespace quewi::cues { class Cue; }
@@ -52,6 +54,12 @@ public:
     // Cheap refresh of one list's button after its standby moved.
     void setListGoState(const QString &id, bool ready, const QString &tooltip);
     QPushButton *listGoButton(const QString &id) const;
+    bool holdFadeEnabled() const { return m_holdFadeEnabled; }
+    bool fadePaused() const { return m_fadePaused; }
+    // Blink phase (true = the lit half), for tests.
+    bool blinkLit() const { return m_blinkLit; }
+    bool blinking() const;
+    static constexpr int kHoldMs = 500;
 
 public slots:
     void setNextCue(quewi::cues::Cue *cue);
@@ -63,6 +71,13 @@ public slots:
     void setDcaGoState(bool ready, const QString &tooltip);
     // Pause is a toggle: while paused the button reads "Resume".
     void setPaused(bool paused);
+    // Fade & Pause is under way or holding (GoEngine::isFadePaused): the Fade
+    // All button turns into "Fade In" (a click asks for fadeInPressed), the
+    // Pause button reads "Resume", and both blink calmly (~1 Hz).
+    void setFadePaused(bool fadePaused);
+    // Hold Fade All ~0.5 s to fade out and pause (fadeAllHeld). Off = the
+    // button is exactly the plain Fade All.
+    void setHoldFadeEnabled(bool on);
     // GO Both: next to GO while a Matrix List is up. One press fires the
     // next sound cue and the desk's next lighting cue together. Hidden on
     // every other page (GO Lights only means something in a Matrix List).
@@ -81,15 +96,22 @@ signals:
     void panicPressed();
     void pausePressed();
     void fadeAllPressed();
+    void fadeAllHeld();       // Fade All held down: fade out and pause
+    void fadeInPressed();     // the button, while fade-paused: fade in and resume
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
     // The NEXT line, shortened with "…" to the room it has. It must never
     // ask for more: its width used to follow the cue's name, so every
     // selection resized the window's middle and squeezed the Inspector.
     void elideNext();
+    void refreshFadeUi();
+    void applyBlinkColors();
+    void holdTick();
+    void stopHold();
     void applyVisibility();
     void updateListGoVisibility();
     void restyle(QPushButton *b, const char *state);
@@ -116,6 +138,17 @@ private:
     bool m_hidden[7] = {};          // user-hidden, by Button
     bool m_goBothWanted = false;    // contextual state, by setGoBothState
     bool m_advanceWanted = false;
+    // Fade & Pause UI
+    bool m_paused = false;
+    bool m_fadePaused = false;
+    bool m_holdFadeEnabled = false;
+    bool m_holdFired = false;
+    bool m_blinkLit = false;
+    QTimer *m_holdTimer = nullptr;      // fires at kHoldMs
+    QTimer *m_holdTick = nullptr;       // repaints the fill
+    QElapsedTimer m_holdClock;
+    QWidget *m_holdFill = nullptr;      // progress overlay on Fade All
+    QTimer *m_blinkTimer = nullptr;
 };
 
 } // namespace quewi::ui

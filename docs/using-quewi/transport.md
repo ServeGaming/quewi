@@ -95,6 +95,30 @@ fades to silence, video alpha fades to 0, lights fade to black.
 Use this when you need a clean musical ending and Panic would be
 abrupt.
 
+### Hold Fade All: fade out and pause
+
+**Press and hold Fade All for half a second** and the music fades out and
+then pauses, instead of stopping. A fill creeps across the button while you
+hold; let go once it has fired. Lights are left exactly as they are, because
+this is for music (use plain Fade All to take lights down too).
+
+While it is fading out and while it is paused, **Fade All reads "Fade In"**
+and **Pause reads "Resume"**, and both blink gently (about once a second).
+Press **either** one and the music resumes and fades back up to the level
+each track had, over the same time. A short click on Fade All still does the
+ordinary 2-second Fade All. Pressing Fade In while the fade-out is still
+running cancels the pause and brings the music back up from wherever it got to.
+
+Tracks keep their place while paused, and pending pre-waits and
+auto-continues freeze just as they do with Pause. Panic and Fade All clear it.
+
+Turn it off, or change the fade time (0.5-10 s, default 2), in
+**Preferences → GO buttons → Fade & pause**. It is on by default. Two
+shortcuts with no default key, **Fade & Pause** and **Fade In & Resume**, can
+be bound in **Tools → Keyboard shortcuts…**; Show Mode's Pause and Fade All
+buttons behave the same way. When a show is shared over the network, the
+computers playing for the host fade too.
+
 ---
 
 ## Panic
@@ -190,6 +214,11 @@ Every transport action has an OSC equivalent:
 | Pause | `/quewi/pause` |
 | Resume | `/quewi/resume` |
 | Fade All | `/quewi/fadeAll` (optional seconds argument, default 2) |
+| Fade out and pause | `/quewi/fadePause` (optional seconds argument, default from Preferences) |
+| Fade in and resume | `/quewi/fadeResume` (optional seconds argument) |
 | Panic | `/quewi/panic` |
+
+`/quewi/query/transport` replies on `/quewi/reply/transport` with
+`{"paused":…, "fadePaused":…}`.
 
 Full address surface in [OSC reference](../osc-control/reference.md).

@@ -896,6 +896,8 @@ void GoEngine::applyTransport(const QString &what, double seconds)
     else if (what == QLatin1String("fadeAll")) fadeAll(seconds > 0.0 ? seconds : 3.0);
     else if (what == QLatin1String("pause"))   pauseAll();
     else if (what == QLatin1String("resume"))  resumeAll();
+    else if (what == QLatin1String("fadePause"))  fadeOutAndPause(seconds > 0.0 ? seconds : m_fadePauseSeconds);
+    else if (what == QLatin1String("fadeResume")) fadeInAndResume(seconds > 0.0 ? seconds : m_fadePauseSeconds);
     m_applyingTransport = prev;
 }
 
@@ -939,6 +941,7 @@ void GoEngine::clearPauseState()
     m_pausedAudio.clear();
     m_pausedVideo.clear();
     m_frozenTimers.clear();
+    clearFadePause();
     if (was) emit pausedChanged(false);
 }
 
@@ -971,6 +974,13 @@ void GoEngine::fadeAll(double seconds)
 void GoEngine::pauseAll()
 {
     if (m_paused) return;
+    // A plain Pause in the middle of a fade-out: the ramp is over, so what is
+    // paused now counts as fade-paused (Resume will fade it back up).
+    if (m_fadeOut) {
+        m_fadeOut = false;
+        m_fadePaused = true;
+        if (m_fadeTimer) m_fadeTimer->stop();
+    }
     if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("pause"), 0.0);
     m_paused = true;
     if (m_audio) {
@@ -1001,6 +1011,12 @@ void GoEngine::pauseAll()
 
 void GoEngine::resumeAll()
 {
+    if (m_fadeOut || m_fadePaused) { fadeInAndResume(m_fadePauseSeconds); return; }
+    resumeNow();
+}
+
+void GoEngine::resumeNow()
+{
     if (!m_paused) return;
     if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("resume"), 0.0);
     if (m_audio) for (const auto id : m_pausedAudio) m_audio->resume(id);
@@ -1012,6 +1028,97 @@ void GoEngine::resumeAll()
     m_pausedVideo.clear();
     m_frozenTimers.clear();
     emit pausedChanged(false);
+}
+
+// ── Fade & Pause ───────────────────────────────────────────────────────
+
+namespace { constexpr double kFadeSilenceDb = -120.0; }
+
+void GoEngine::fadeOutAndPause(double seconds)
+{
+    if (m_fadeOut || m_fadePaused || m_paused) return;
+    seconds = std::max(0.05, seconds);
+    if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("fadePause"), seconds);
+    if (!m_fadeTimer) {
+        m_fadeTimer = new QTimer(this);
+        m_fadeTimer->setSingleShot(true);
+        connect(m_fadeTimer, &QTimer::timeout, this, &GoEngine::onFadeTimer);
+    }
+    m_fadeIn = false;   // (ramping up when pressed: the levels stay remembered)
+    if (m_audio) {
+        for (const auto &av : m_audio->activeVoices()) {
+            if (m_audio->isPaused(av.id)) continue;
+            if (!m_fadeLevels.contains(av.id)) m_fadeLevels.insert(av.id, av.gainDb);
+            m_audio->fadeGain(av.id, kFadeSilenceDb, seconds);
+        }
+    }
+    m_fadeOut = true;
+    m_fadeTimer->start(int(seconds * 1000.0) + 30);
+    emit fadePauseChanged(true);
+}
+
+void GoEngine::fadeInAndResume(double seconds)
+{
+    if (!m_fadeOut && !m_fadePaused) { resumeNow(); return; }
+    seconds = std::max(0.05, seconds);
+    if (m_transportFwd && !m_applyingTransport) m_transportFwd(QStringLiteral("fadeResume"), seconds);
+    if (m_fadeTimer) m_fadeTimer->stop();
+    m_fadeOut = false;
+    m_fadePaused = false;
+    if (m_paused) {
+        const bool prev = m_applyingTransport;
+        m_applyingTransport = true;      // "fadeResume" already went out; not "resume" too
+        resumeNow();
+        m_applyingTransport = prev;
+    }
+    if (m_audio) {
+        QSet<quint64> alive;
+        for (const auto &av : m_audio->activeVoices()) alive.insert(av.id);
+        for (auto it = m_fadeLevels.constBegin(); it != m_fadeLevels.constEnd(); ++it)
+            if (alive.contains(it.key())) m_audio->fadeGain(it.key(), it.value(), seconds);
+    }
+    m_fadeIn = true;
+    if (!m_fadeTimer) {
+        m_fadeTimer = new QTimer(this);
+        m_fadeTimer->setSingleShot(true);
+        connect(m_fadeTimer, &QTimer::timeout, this, &GoEngine::onFadeTimer);
+    }
+    m_fadeTimer->start(int(seconds * 1000.0) + 30);
+    emit fadePauseChanged(false);
+}
+
+void GoEngine::onFadeTimer()
+{
+    if (m_fadeIn) {                 // the ramp back up is done
+        m_fadeIn = false;
+        m_fadeLevels.clear();
+        return;
+    }
+    if (!m_fadeOut) return;
+    m_fadeOut = false;
+    // Everything ended by itself during the ramp and nothing is waiting:
+    // there is nothing to pause, so drop the state instead of a pointless Pause.
+    const bool anyAudio = m_audio && !m_audio->activeVoices().isEmpty();
+    const bool anyVideo = m_video && !m_video->activeVoiceIds().isEmpty();
+    if (!anyAudio && !anyVideo && m_pending.isEmpty()) {
+        m_fadeLevels.clear();
+        emit fadePauseChanged(false);
+        return;
+    }
+    m_fadePaused = true;
+    const bool prev = m_applyingTransport;
+    m_applyingTransport = true;     // the guests were told "fadePause", not "pause"
+    pauseAll();
+    m_applyingTransport = prev;
+}
+
+void GoEngine::clearFadePause()
+{
+    const bool was = m_fadeOut || m_fadePaused;
+    m_fadeOut = m_fadePaused = m_fadeIn = false;
+    m_fadeLevels.clear();
+    if (m_fadeTimer) m_fadeTimer->stop();
+    if (was) emit fadePauseChanged(false);
 }
 
 // ── Auto-follow / group completion ─────────────────────────────────────

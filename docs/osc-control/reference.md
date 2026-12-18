@@ -67,6 +67,8 @@ These let a controller stop one engine without affecting the others. Use `/quewi
 | `/quewi/video/stop` | — | Stop all video surfaces instantly (audio keeps going) |
 | `/quewi/video/fadeOut` | optional `f` seconds (default 1.0) | Soft stop — animates every active layer's opacity to 0 over the duration, then stops them. |
 | `/quewi/fadeAll` | optional `f` seconds (default 2.0) | **Headline one-button graceful stop.** Audio, lighting, and video all ramp to silent / black / empty in the same window, and pending pre-waits and auto-continues are cancelled so nothing fires afterwards. |
+| `/quewi/fadePause` | optional `f` seconds (default: Preferences fade time, 2.0) | Fades every playing track to silence, then pauses (positions kept, pre-waits frozen). Lights are untouched. |
+| `/quewi/fadeResume` | optional `f` seconds | Resumes and fades each track back to the level it had. Also what `/quewi/resume` does while fade-paused. |
 
 ### Cue navigation
 

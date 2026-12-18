@@ -679,6 +679,44 @@ QWidget *makeTransportPage(PreferencesDialog *dlg, QWidget *parent)
     listLay->addWidget(listHint);
     outer->addWidget(listBox);
 
+    auto *fadeBox = new QGroupBox(QObject::tr("Fade && pause"), page);
+    auto *fadeLay = new QVBoxLayout(fadeBox);
+    auto *holdFade = new QCheckBox(QObject::tr("Hold Fade All to fade out and pause"), fadeBox);
+    holdFade->setObjectName(QStringLiteral("prefHoldFadePause"));
+    holdFade->setChecked(s.value(QStringLiteral("transport/holdFadePause"), true).toBool());
+    QObject::connect(holdFade, &QCheckBox::toggled, fadeBox, [dlg](bool on) {
+        QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"))
+            .setValue(QStringLiteral("transport/holdFadePause"), on);
+        if (dlg) emit dlg->transportButtonsChanged();
+    });
+    fadeLay->addWidget(holdFade);
+    auto *fadeRow = new QHBoxLayout();
+    fadeRow->addWidget(new QLabel(QObject::tr("Fade time"), fadeBox));
+    auto *fadeSecs = new QDoubleSpinBox(fadeBox);
+    fadeSecs->setObjectName(QStringLiteral("prefFadePauseSeconds"));
+    fadeSecs->setRange(0.5, 10.0);
+    fadeSecs->setSingleStep(0.5);
+    fadeSecs->setDecimals(1);
+    fadeSecs->setSuffix(QObject::tr(" s"));
+    fadeSecs->setValue(s.value(QStringLiteral("transport/fadePauseSeconds"), 2.0).toDouble());
+    QObject::connect(fadeSecs, &QDoubleSpinBox::valueChanged, fadeBox, [dlg](double v) {
+        QSettings(QStringLiteral("ServeGaming"), QStringLiteral("quewi"))
+            .setValue(QStringLiteral("transport/fadePauseSeconds"), v);
+        if (dlg) emit dlg->transportButtonsChanged();
+    });
+    fadeRow->addWidget(fadeSecs);
+    fadeRow->addStretch(1);
+    fadeLay->addLayout(fadeRow);
+    auto *fadeHint = new QLabel(QObject::tr(
+        "Press and hold Fade All for half a second and the music fades out and pauses "
+        "(lights are left alone). Fade All then reads \"Fade In\", Pause reads \"Resume\", "
+        "and both blink. Either one fades the music back up, over the same time. "
+        "\"Fade & Pause\" and \"Fade In & Resume\" can also be given keys in Tools → Shortcuts."), fadeBox);
+    fadeHint->setWordWrap(true);
+    fadeHint->setStyleSheet(QStringLiteral("color:%1;").arg(Theme::tokens().ink60.name()));
+    fadeLay->addWidget(fadeHint);
+    outer->addWidget(fadeBox);
+
     auto *btnBox = new QGroupBox(QObject::tr("Transport buttons to show"), page);
     auto *btnLay = new QVBoxLayout(btnBox);
     struct Row { TransportBar::Button b; QString label; QString objName; };

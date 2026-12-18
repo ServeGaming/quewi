@@ -27,6 +27,7 @@ namespace quewi::ui {
 
 namespace {
 
+void setFlag(QWidget *w, const char *prop, bool on);   // defined below
 constexpr int kPollMs = 100;
 constexpr int kComingUpRows = 4;
 constexpr int kRunningRows = 3;
@@ -771,6 +772,16 @@ void ShowModeView::resizeEvent(QResizeEvent *e)
 // The stopwatch chip: left click starts/pauses, right click resets.
 bool ShowModeView::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_fadeAll && m_holdTimer) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            m_holdFired = false;
+            if (m_holdFadeEnabled && !m_snap.fadePaused
+                && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton)
+                m_holdTimer->start();
+        } else if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::Hide) {
+            m_holdTimer->stop();
+        }
+    }
     if (watched == m_stopwatch && event->type() == QEvent::MouseButtonPress) {
         auto *me = static_cast<QMouseEvent *>(event);
         if (me->button() == Qt::RightButton) {
@@ -1255,7 +1266,26 @@ void ShowModeView::buildUi()
         connect(m_goLights, &QPushButton::clicked, this, &ShowModeView::goLightsPressed);
         connect(m_advance, &QPushButton::clicked, this, &ShowModeView::advancePressed);
         connect(m_pause, &QPushButton::clicked, this, &ShowModeView::pausePressed);
-        connect(m_fadeAll, &QPushButton::clicked, this, &ShowModeView::fadeAllPressed);
+        connect(m_fadeAll, &QPushButton::clicked, this, [this] {
+            if (m_holdFired) { m_holdFired = false; return; }   // that was a hold
+            if (m_snap.fadePaused) emit fadeInPressed();
+            else                   emit fadeAllPressed();
+        });
+        m_holdTimer = new QTimer(this);
+        m_holdTimer->setSingleShot(true);
+        m_holdTimer->setInterval(500);
+        connect(m_holdTimer, &QTimer::timeout, this, [this] {
+            m_holdFired = true;
+            emit fadeAllHeld();
+        });
+        m_fadeAll->installEventFilter(this);
+        m_blinkTimer = new QTimer(this);
+        m_blinkTimer->setInterval(500);     // a calm 1 Hz pulse
+        connect(m_blinkTimer, &QTimer::timeout, this, [this] {
+            m_blinkOn = !m_blinkOn;
+            setFlag(m_pause, "blink", m_blinkOn);
+            setFlag(m_fadeAll, "blink", m_blinkOn);
+        });
         connect(m_panic, &QPushButton::clicked, this, &ShowModeView::panicPressed);
         v->addWidget(m_go, 9);
         v->addWidget(m_advance, 3);
@@ -1373,6 +1403,8 @@ void ShowModeView::applyScale()
             "QPushButton#smPause:pressed, QPushButton#smFadeAll:pressed { background:%3; }"
             "QPushButton#smPause:disabled, QPushButton#smFadeAll:disabled { color:%4; border-color:%3; }"
             "QPushButton#smPause[paused=\"true\"] { color:%23; border-color:%23; }"
+            "QPushButton#smPause[blink=\"true\"], QPushButton#smFadeAll[blink=\"true\"]"
+            "  { color:%1; background:%23; border-color:%23; }"
             "QPushButton#smPanic { color:%32; background:%33; border:1px solid %34; border-radius:4px;"
             "  font-size:%31px; font-weight:800; letter-spacing:0.08em; }"
             "QPushButton#smPanic:pressed { color:%1; background:%32; }")
@@ -1897,11 +1929,22 @@ void ShowModeView::renderTransport()
     }
     m_lightsRow->setVisible(m_snap.lightsGo.has_value());
     m_pause->setVisible(m_pauseAllowed);
-    m_pause->setText(m_snap.paused ? tr("Resume") : tr("Pause"));
-    m_pause->setEnabled(m_pauseAllowed && (m_snap.paused || !m_snap.running.empty()));
+    m_pause->setText(m_snap.paused || m_snap.fadePaused ? tr("Resume") : tr("Pause"));
+    m_pause->setEnabled(m_pauseAllowed && (m_snap.paused || m_snap.fadePaused || !m_snap.running.empty()));
     setFlag(m_pause, "paused", m_snap.paused);
     m_fadeAll->setVisible(m_fadeAllowed);
-    m_fadeAll->setEnabled(m_fadeAllowed && !m_snap.running.empty());
+    m_fadeAll->setText(m_snap.fadePaused ? tr("Fade In") : tr("Fade All"));
+    m_fadeAll->setEnabled(m_fadeAllowed && (m_snap.fadePaused || !m_snap.running.empty()));
+    if (m_blinkTimer) {
+        if (m_snap.fadePaused) {
+            if (!m_blinkTimer->isActive()) { m_blinkOn = true; m_blinkTimer->start(); }
+        } else {
+            m_blinkTimer->stop();
+            m_blinkOn = false;
+        }
+        setFlag(m_pause, "blink", m_snap.fadePaused && m_blinkOn);
+        setFlag(m_fadeAll, "blink", m_snap.fadePaused && m_blinkOn);
+    }
 }
 
 void ShowModeView::updateClocks()
